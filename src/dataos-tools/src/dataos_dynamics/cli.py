@@ -357,11 +357,20 @@ def main(argv: list[str] | None = None) -> int:
         renderer = _render_samples_text
     elif args.cmd == "trace":
         parent_bundle = None
+        parent_note = None
         parent_ref = args.parent or bundle.meta.parent_node_id
         if parent_ref:
             try:
                 parent_bundle = resolve_bundle(parent_ref, project_dir=args.project)
-            except (FileNotFoundError, KeyError):
+            except FileNotFoundError as exc:
+                if args.parent and "exists in tree.json, but no dynamics/" not in str(exc):
+                    raise
+                if "exists in tree.json, but no dynamics/" in str(exc):
+                    parent_note = (
+                        f"Parent node '{parent_ref}' has no training dynamics archive "
+                        "(e.g. untrained baseline); reporting single-node trace."
+                    )
+            except KeyError:
                 if args.parent:
                     raise
         res = analyze_trace(
@@ -372,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
             anchor_penalty=args.anchor_penalty,
             top_k=args.top_k,
         )
+        if parent_note:
+            res["note"] = parent_note
         renderer = _render_trace_text
     else:
         raise ValueError(f"unknown command {args.cmd!r}")
