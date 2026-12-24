@@ -95,6 +95,15 @@ class EpochSubsetSelectHook:
 register_online_op("epoch_subset_select", EpochSubsetSelectHook)
 
 
+def _dynamics_recorder_factory(hook: str | None = None, **params: Any) -> Any:
+    from dataos_dynamics.recorder import DynamicsRecorderHook
+
+    return DynamicsRecorderHook(hook=hook, **params)
+
+
+register_online_op("dynamics_recorder", _dynamics_recorder_factory)
+
+
 def apply_reweight(batch: dict, hooks: Sequence[Any]) -> list[float]:
     """Chain all ``reweight`` hooks into combined per-sample factors (≈ mean 1)."""
     factors = [1.0] * len(batch["losses"])

@@ -108,7 +108,9 @@ class NiceSelector(SelectorOperator):
             state.data["eval_gradient"] = eval_gradient
         scores = self.score_records(candidates, backend, eval_gradient=eval_gradient)
         state.data["scores"] = scores
-        selected = sorted(range(len(scores)), key=lambda index: scores[index], reverse=True)[: self.sample_size]
+        selected = sorted(
+            range(len(scores)), key=lambda index: scores[index], reverse=True
+        )[: self.sample_size]
         return PolicyAction(
             selected_indices=selected,
             metadata={"selector": self.name, "scores": scores},
@@ -131,12 +133,12 @@ class NiceSelector(SelectorOperator):
         eval_gradient_array = eval_gradient_array / eval_norm
 
         scores: list[float] = []
-        for index, record in enumerate(records):
+        for record in records:
             gradient = np.asarray(
                 backend.gradient_vector(
                     record,
                     projection_dim=self.projection_dim,
-                    projection_seed=self.projection_seed + index + 1,
+                    projection_seed=self.projection_seed,
                 ),
                 dtype=np.float32,
             )
@@ -152,12 +154,12 @@ class NiceSelector(SelectorOperator):
         if self.eval_sample_size is not None:
             eval_records = eval_records[: self.eval_sample_size]
         reward_gradients = [
-            self._reward_weighted_gradient(backend, record, seed_offset=index)
-            for index, record in enumerate(eval_records)
+            self._reward_weighted_gradient(backend, record)
+            for record in eval_records
         ]
         return np.mean(np.stack(reward_gradients, axis=0), axis=0).astype(np.float32).tolist()
 
-    def _reward_weighted_gradient(self, backend: Any, record: Record, *, seed_offset: int) -> np.ndarray:
+    def _reward_weighted_gradient(self, backend: Any, record: Record) -> np.ndarray:
         raw_candidates = backend.generate_candidates(
             record,
             num_samples=self.reward_samples,
@@ -170,20 +172,23 @@ class NiceSelector(SelectorOperator):
                 candidates = [prompt_target.target.strip()]
             else:
                 raise ValueError("NICE requires at least one non-empty candidate or target")
-        rewards = np.asarray([backend.reward_score(record, candidate) for candidate in candidates], dtype=np.float32)
+        rewards = np.asarray(
+            [backend.reward_score(record, candidate) for candidate in candidates],
+            dtype=np.float32,
+        )
         if np.allclose(rewards.sum(), 0.0):
             rewards = np.ones_like(rewards) / len(rewards)
         else:
             rewards = rewards / rewards.sum()
 
         gradients: list[np.ndarray] = []
-        for candidate_index, candidate in enumerate(candidates):
+        for candidate in candidates:
             pseudo_record = _replace_target(record, candidate)
             gradient = np.asarray(
                 backend.gradient_vector(
                     pseudo_record,
                     projection_dim=self.projection_dim,
-                    projection_seed=self.projection_seed + seed_offset * 97 + candidate_index,
+                    projection_seed=self.projection_seed,
                 ),
                 dtype=np.float32,
             )

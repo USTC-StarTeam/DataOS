@@ -1,17 +1,23 @@
 """``llamafactory-cli`` with dataos-train's extra chat templates registered first.
 
-The LF backend renders this as the train/export command instead of ``llamafactory-cli`` when the
-spec asks for a template from :data:`~.templates.DATAOS_TEMPLATES`; everything else keeps using
-LF's own console script, so this path only carries runs that need it.
-
-    python -m dataos_train.backends.llamafactory.ext.lf_entry train <config.yaml>
-    python -m dataos_train.backends.llamafactory.ext.lf_entry export --template smollm3 ...
+Supports both single-GPU direct execution and multi-GPU DDP (e.g. 2xH100): when
+``FORCE_TORCHRUN`` is set or multiple GPUs are visible, the parent process spawns
+``torchrun -m dataos_train.backends.llamafactory.ext.lf_entry _worker <cfg>`` so every
+DDP rank registers :func:`~.templates.register_all` in-process before ``run_exp()``.
 """
 
 from __future__ import annotations
 
 import os
+import socket
+import subprocess
 import sys
+
+
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -20,20 +26,33 @@ def main(argv: list[str] | None = None) -> None:
 
     register_all()
 
-    # LF's launcher re-execs through torchrun for FORCE_TORCHRUN or >1 visible device, and the
-    # child imports llamafactory directly — our registration would NOT survive it, and the run
-    # would fail with "template smollm3 does not exist" or, worse, fall back silently. Fail here
-    # with the reason instead. Single-GPU (every PTB run today) stays in-process.
-    if args and args[0] == "train":
+    if args and args[0] == "_worker":
+        from llamafactory.train.tuner import run_exp
+
+        sys.argv = ["llamafactory-cli", *args[1:]]
+        run_exp()
+        return
+
+    if args and args[0] == "train" and "LOCAL_RANK" not in os.environ:
         from llamafactory.extras.misc import get_device_count
 
-        if os.environ.get("FORCE_TORCHRUN", "").lower() in {"1", "true"} or get_device_count() > 1:
-            raise RuntimeError(
-                "dataos-train's extra chat templates are registered in-process, but LF is about "
-                "to re-exec through torchrun (FORCE_TORCHRUN set or >1 visible GPU), where the "
-                "registration is lost. Run this template single-GPU, or teach LF the template "
-                "at package level before using it distributed."
-            )
+        n_gpus = get_device_count()
+        force = os.environ.get("FORCE_TORCHRUN", "").lower() in {"1", "true"}
+        if (force or n_gpus > 1) and n_gpus >= 1:
+            port = os.environ.get("MASTER_PORT") or str(_pick_free_port())
+            cmd = [
+                "torchrun",
+                f"--nproc_per_node={max(1, n_gpus)}",
+                f"--master_port={port}",
+                "-m",
+                "dataos_train.backends.llamafactory.ext.lf_entry",
+                "_worker",
+                *args[1:],
+            ]
+            res = subprocess.run(cmd, check=False)
+            if res.returncode != 0:
+                raise SystemExit(res.returncode)
+            return
 
     sys.argv = ["llamafactory-cli", *args]
     from llamafactory.cli import main as lf_main

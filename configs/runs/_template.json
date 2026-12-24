@@ -3,7 +3,7 @@
   "workspace": "workspace/<run-id>",
   "environment": "<name under configs/environments/>",
   "task": "posttrainbench",
-  "bench": "<gsm8k | humaneval | gpqamain | aime2025 | arenahardwriting | healthbench | bfcl>",
+  "bench": "<gsm8k | humaneval | gpqamain | aime2025 | arenahardwriting | healthbench>",
 
   "inputs": {
     "base_model_path": "<absolute path on the exec host>",

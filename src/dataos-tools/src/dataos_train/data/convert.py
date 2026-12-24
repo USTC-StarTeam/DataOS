@@ -391,6 +391,50 @@ def write_ppo_dataset(records: list[dict], out_dir: str, name: str = "dataos_ppo
     )
 
 
+def write_row_meta(records: list[dict[str, Any]], out_dir: str) -> None:
+    """Persist lightweight per-row provenance next to ``train.json`` for dynamics tools.
+
+    LLaMA-Factory only reads the ``file_name`` declared in ``dataset_info.json``
+    (``train.json``), so ``row_meta.jsonl`` never enters the trainer's schema check while
+    preserving ``source`` / ``domain`` / ``id`` alignment for ``dataos-dynamics``.
+    """
+    d = Path(out_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = []
+    for idx, rec in enumerate(records):
+        meta = rec.get("metadata") if isinstance(rec.get("metadata"), dict) else {}
+        source = (
+            rec.get("source")
+            or meta.get("source")
+            or rec.get("dataset")
+            or rec.get("data_source")
+            or meta.get("dataset")
+            or "default"
+        )
+        domain = (
+            rec.get("domain")
+            or meta.get("domain")
+            or rec.get("category")
+            or rec.get("task")
+            or meta.get("category")
+            or ""
+        )
+        rid = rec.get("dataos_id", rec.get("id", meta.get("id", f"row-{idx}")))
+        lines.append(
+            json.dumps(
+                {
+                    "index": idx,
+                    "id": str(rid),
+                    "source": str(source),
+                    "domain": str(domain),
+                },
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+    atomic_write_text(d / "row_meta.jsonl", "".join(lines))
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="dataos_train.data.convert")
     ap.add_argument("--in", dest="inp", required=True)
@@ -412,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         converted = to_alpaca(records, args.informat)
         n = write_alpaca_dataset(converted, args.out, args.name)
+    write_row_meta(records, args.out)
     print(json.dumps({"rows": n, "out": args.out}))
     return 0
 

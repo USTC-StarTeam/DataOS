@@ -22,14 +22,17 @@ from dataos_launch.types import Job, LaunchPlan, Status
 from pydantic import Field
 
 from ..data.convert import read_records
-from .spec import GradientInteraction, ModelJobSpec
+from .spec import GradientInteraction, ModelJobSpec, PreferenceInteraction
 
 NAME = "modeljob"  # env domain + Job.backend label
 
-SFT_FORMATS = ("auto", "alpaca", "messages", "sharegpt")
+SFT_FORMATS = ("auto", "alpaca", "messages", "sharegpt", "canonical")
 
 SCORES_FILE = "scores.jsonl"
 CONFIG_FILE = "modeljob.json"
+FEATURES_FILE = "features.npy"
+MASK_FILE = "valid_mask.npy"
+TARGET_FEATURES_FILE = "target_features.npy"
 
 
 class ScoreResult(Model):
@@ -38,7 +41,7 @@ class ScoreResult(Model):
     ``metrics`` carries ``n_scored`` / ``n_null`` (records whose assistant segment was
     empty after truncation) plus ``<metric>_mean`` / ``<metric>_min`` / ``<metric>_max``
     / ``<metric>_p50`` over the finite values, where ``<metric>`` is ``loss`` for the
-    loss kind and ``score`` for the gradient kind.
+    loss kind and ``score`` for the gradient and preference kinds.
     """
 
     status: Status
@@ -64,9 +67,12 @@ def validate(spec: ModelJobSpec) -> list[str]:
     inter = spec.interaction
     if isinstance(inter, GradientInteraction):
         errors.extend(_validate_gradient(inter))
+    elif isinstance(inter, PreferenceInteraction):
+        errors.extend(_validate_preference(inter))
     elif inter.kind != "loss":
         errors.append(
-            f"unsupported interaction kind {inter.kind!r}; supported: 'loss', 'gradient'"
+            f"unsupported interaction kind {inter.kind!r}; "
+            "supported: 'loss', 'gradient', 'preference'"
         )
     else:
         if inter.batch_size < 1:
@@ -81,7 +87,10 @@ def validate(spec: ModelJobSpec) -> list[str]:
 def _validate_gradient(inter: GradientInteraction) -> list[str]:
     """Gradient-kind gate: projection/LoRA shapes legal, target (if any) readable."""
     if inter.kind != "gradient":  # belt-and-braces for model_construct bypasses
-        return [f"unsupported interaction kind {inter.kind!r}; supported: 'loss', 'gradient'"]
+        return [
+            f"unsupported interaction kind {inter.kind!r}; "
+            "supported: 'loss', 'gradient', 'preference'"
+        ]
     errors: list[str] = []
     if inter.projection_dim < 1:
         errors.append("interaction.projection_dim must be >= 1")
@@ -91,6 +100,8 @@ def _validate_gradient(inter: GradientInteraction) -> list[str]:
         errors.append("interaction.max_len must be >= 1")
     if not inter.output_key:
         errors.append("interaction.output_key must be non-empty")
+    if inter.adam_state_path is not None and not Path(inter.adam_state_path).is_file():
+        errors.append(f"interaction.adam_state_path does not exist: {inter.adam_state_path!r}")
     if inter.target is not None:
         if not inter.target.path:
             errors.append("interaction.target.path is required when target is given")
@@ -99,6 +110,24 @@ def _validate_gradient(inter: GradientInteraction) -> list[str]:
                 read_records(inter.target.path)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 errors.append(f"interaction.target is not a readable dataset: {exc}")
+    return errors
+
+
+def _validate_preference(inter: PreferenceInteraction) -> list[str]:
+    if inter.kind != "preference":
+        return [
+            f"unsupported interaction kind {inter.kind!r}; "
+            "supported: 'loss', 'gradient', 'preference'"
+        ]
+    errors: list[str] = []
+    if inter.beta <= 0:
+        errors.append("interaction.beta must be > 0")
+    if inter.batch_size < 1:
+        errors.append("interaction.batch_size must be >= 1")
+    if inter.max_len < 1:
+        errors.append("interaction.max_len must be >= 1")
+    if not inter.output_key:
+        errors.append("interaction.output_key must be non-empty")
     return errors
 
 
@@ -145,6 +174,19 @@ def build(spec: ModelJobSpec, run_dir: str | None = None) -> Job:
     )
 
 
+def _count_dataset_rows(dataset_path: str) -> int | None:
+    p = Path(dataset_path)
+    if p.is_dir() and (p / "dataset_info.json").is_file():
+        try:
+            import datasets as hfds
+
+            ds = hfds.load_from_disk(str(p))
+            return len(ds)
+        except Exception:
+            return None
+    return len(read_records(dataset_path))
+
+
 def _expected_rows(run_dir: Path) -> int | None:
     """Dataset record count from the persisted job config; None when unconfirmable."""
     cfg = run_dir / CONFIG_FILE
@@ -152,7 +194,7 @@ def _expected_rows(run_dir: Path) -> int | None:
         return None
     try:
         dataset = read_json_dict(cfg).get("dataset") or {}
-        return len(read_records(dataset["path"]))
+        return _count_dataset_rows(dataset["path"])
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -163,7 +205,7 @@ def read_json_dict(path: Path) -> dict[str, Any]:
 
 
 def _metric_name(run_dir: Path) -> str:
-    """Score field carried by ``scores.jsonl``: ``score`` for gradient, else ``loss``."""
+    """Score field carried by ``scores.jsonl``: ``score`` for gradient/preference, else ``loss``."""
     cfg = run_dir / CONFIG_FILE
     if not cfg.is_file():
         return "loss"
@@ -171,19 +213,11 @@ def _metric_name(run_dir: Path) -> str:
         interaction = read_json_dict(cfg).get("interaction") or {}
     except (OSError, ValueError):
         return "loss"
-    return "score" if interaction.get("kind") == "gradient" else "loss"
+    return "score" if interaction.get("kind") in {"gradient", "preference"} else "loss"
 
 
 def collect(run_dir: str) -> ScoreResult:
-    """Parse ``<run_dir>/scores.jsonl`` — row-count and finiteness checks + stats.
-
-    Hard failures (status=FAILED): missing/unparseable file, malformed lines, non-finite
-    values, duplicate/gapped indices, inconsistent ``key``, or a row count that disagrees
-    with the dataset. A ``null`` value (record whose assistant segment truncated away)
-    is tolerated but counted as ``metrics.n_null`` and excluded from the statistics.
-    The value field is ``loss`` for the loss kind and ``score`` for the gradient kind
-    (read from the persisted job config); stats are prefixed accordingly.
-    """
+    """Parse ``<run_dir>/scores.jsonl`` — row-count and finiteness checks + stats."""
     rd = Path(run_dir)
     scores = rd / SCORES_FILE
     if not scores.is_file():
@@ -191,6 +225,7 @@ def collect(run_dir: str) -> ScoreResult:
     metric = _metric_name(rd)
 
     entries: list[tuple[int, str, float | None]] = []
+    margins: list[float] = []
     problems: list[str] = []
     for lineno, line in enumerate(scores.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
@@ -208,12 +243,25 @@ def collect(run_dir: str) -> ScoreResult:
             problems.append(f"line {lineno}: non-finite {metric} {value!r}")
             continue
         entries.append((index, key, None if value is None else float(value)))
+        margin = rec.get("margin")
+        if isinstance(margin, int | float) and math.isfinite(margin):
+            margins.append(float(margin))
+
+    artifacts = {"scores": str(scores)}
+    for label, fname in (
+        ("features", FEATURES_FILE),
+        ("valid_mask", MASK_FILE),
+        ("target_features", TARGET_FEATURES_FILE),
+    ):
+        fpath = rd / fname
+        if fpath.is_file():
+            artifacts[label] = str(fpath)
 
     result = ScoreResult(
         status=Status.COMPLETED,
         scores_path=str(scores),
         rows=len(entries),
-        artifacts={"scores": str(scores)},
+        artifacts=artifacts,
     )
     if problems:
         result.status = Status.FAILED
@@ -242,15 +290,17 @@ def collect(run_dir: str) -> ScoreResult:
         )
         return result
 
-    losses = [value for _, _, value in entries if value is not None]
-    result.metrics = {"n_scored": len(losses), "n_null": len(entries) - len(losses)}
-    if losses:
+    values = [value for _, _, value in entries if value is not None]
+    result.metrics = {"n_scored": len(values), "n_null": len(entries) - len(values)}
+    if values:
         result.metrics.update(
             {
-                f"{metric}_mean": statistics.fmean(losses),
-                f"{metric}_min": min(losses),
-                f"{metric}_max": max(losses),
-                f"{metric}_p50": statistics.median(losses),
+                f"{metric}_mean": statistics.fmean(values),
+                f"{metric}_min": min(values),
+                f"{metric}_max": max(values),
+                f"{metric}_p50": statistics.median(values),
             }
         )
+    if margins:
+        result.metrics["margin_mean"] = statistics.fmean(margins)
     return result

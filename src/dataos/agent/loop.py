@@ -427,6 +427,7 @@ def _plan_context(
         },
         "budget": budget_context,
         "round_idx": round_idx,
+        "dynamics_project_dir": str(proj.project_dir),
         # RECON intel (gathered once before training): the shortlist, the legal ids and the eval
         # contract, inline every round; the annotated profile table stays on disk.
         # data.sources MUST be one of legal_source_ids — enforced in _validate_plan.
@@ -916,6 +917,17 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
         )
         if status == "completed" and mpath is None and not (node.get("plan") or {}).get("train"):
             mpath = node.get("init_model_path")  # an evaluated baseline is a valid checkpoint
+        dyn_path = None
+        dyn_gpu_s = None
+        try:
+            raw_rep = json.loads(Path(report_path).read_text(encoding="utf-8"))
+            if isinstance(raw_rep, dict):
+                dyn_path = raw_rep.get("dynamics_path")
+                dyn_gpu_s = raw_rep.get("dynamics_gpu_seconds")
+        except (OSError, ValueError):
+            pass
+        if not dyn_path and (Path(report_path).parent / "dynamics" / "meta.json").is_file():
+            dyn_path = str(Path(report_path).parent / "dynamics")
         tree.attach_report(
             node_id,
             report_path=report_path,
@@ -924,6 +936,8 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
             eval_limit=eval_limit,
             model_path=mpath,
             scripts=scripts,
+            dynamics_path=dyn_path,
+            dynamics_gpu_seconds=dyn_gpu_s,
         )
         tree.save()
         log.info(
@@ -983,6 +997,7 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
         _node = tree.get(node_id)
         review_context = {
             "round_idx": round_idx,
+            "dynamics_project_dir": str(proj.project_dir),
             # what the leader predicted when it planned this node, lifted out of node.plan so the
             # review is asked about it instead of having to go looking
             "prediction": {

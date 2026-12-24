@@ -355,6 +355,14 @@ class LlamaFactoryBackend:
         }
         if ft == "lora":
             artifacts["adapter"] = str(rd / "adapter")
+        try:
+            from dataos_dynamics.recorder import collect_llamafactory_dynamics
+
+            dyn_dir = collect_llamafactory_dynamics(rd)
+            if dyn_dir is not None:
+                artifacts["dynamics"] = str(dyn_dir)
+        except Exception:
+            pass
 
         result = TrainResult(
             spec_id="",

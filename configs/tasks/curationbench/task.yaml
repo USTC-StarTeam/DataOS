@@ -33,7 +33,7 @@ agent:
     subagent_brief: "Copy and run the pinned harness's default random curate.py unchanged."
   model_initialization: root
   context:
-    leader: [curationbench/leader/context/role]
+    leader: [curationbench/leader/context/role, curationbench/leader/context/dynamics_tools]
     experimenter: [curationbench/experimenter/context/role]
   turns:
     leader_plan: curationbench/leader/turn/plan

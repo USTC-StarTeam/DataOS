@@ -1,0 +1,24 @@
+description: >
+  Curation-Bench Leader-only read-only training dynamics diagnostic toolkit.
+  Audience: leader ONLY. No render params.
+template: |
+  TRAINING DYNAMICS TOOLS (`dataos-dynamics` — read-only, Leader-only).
+  Although Curation-Bench freezes the external one-epoch trainer, cross-checkpoint differential
+  dynamics (`C_0 -> C_t` losses, token-position losses, and projected gradients) are persisted
+  under `<node>/dynamics/`. Inspect prior nodes (`has_dynamics: true`) with
+  `--project <dynamics_project_dir>` before committing to a review or curation recipe:
+
+    1. `dataos-dynamics curve <node_id> --project <dir>` — start-to-end loss & entropy shift.
+    2. `dataos-dynamics sources <node_id> --project <dir> [--by source|domain]` — per-source
+       `delta_loss` absorption and pairwise source gradient conflict cosines.
+    3. `dataos-dynamics token-pos <node_id> --project <dir>` — prefix (format) vs body
+       (reasoning) vs tail (answer/EOS) completion loss breakdown.
+    4. `dataos-dynamics signal <node_id> --project <dir>` — active learning ratio vs trivial or
+       unlearned rows and entropy shift.
+    5. `dataos-dynamics samples <node_id> --project <dir> --filter <hardest|conflict|easiest|regressed|tail_stuck> -n 10` —
+       inspect raw text of extreme curated rows.
+    6. `dataos-dynamics trace <node_id> --project <dir> [--parent <id>] [--target <domain>]` —
+       domain-level diff, gradient blame on prior curated rows, and candidate-pool prescription.
+
+  All six commands are read-only. Encode selection decisions in `data` (e.g. indexed selectors
+  `dynamics_attribution_selector` and `dynamics_window_selector` over `DatasetView`).

@@ -1,28 +1,30 @@
-"""Patched LLaMA-Factory launch entrypoint that registers online operators.
+"""Patched LLaMA-Factory launch entrypoint that registers online operators & dynamics.
 
-Invoked by the LF backend instead of ``llamafactory-cli train`` when ``online_ops`` is set:
-
-    python -m dataos_train.backends.llamafactory.ext.entry \
-        --online-ops '<json>' -- <train_config.json>
-
-It resolves the ops, monkeypatches the trainer class the SFT workflow instantiates with a
-subclass wired to the hooks, then delegates to LF's ``run_exp``. torch/llamafactory are
-imported lazily here (cluster-only).
+Supports both single-GPU and multi-GPU DDP (spawning ``torchrun -m ...ext.entry`` when
+``FORCE_TORCHRUN`` or >1 visible GPUs are present so every rank registers extra chat
+templates and the online trainer subclass).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import socket
+import subprocess
 import sys
 
 from ....online import resolve_online_ops
 
 
+def _pick_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _assert_patchable_trainer(wf) -> None:  # noqa: ANN001
-    """Startup assertion for the monkeypatch discipline (挂法 A): the symbol we rebind and
-    the ``compute_loss`` signature we override must match the pinned LF version. A clear
-    failure here beats a silent no-op patch after an LF upgrade."""
+    """Startup assertion for the monkeypatch discipline."""
     import inspect
 
     if not hasattr(wf, "CustomSeq2SeqTrainer"):
@@ -40,24 +42,36 @@ def _assert_patchable_trainer(wf) -> None:  # noqa: ANN001
 
 
 def _patch_workflow_trainer(online_trainer_cls: type) -> None:
-    """Point LF's SFT workflow at our trainer subclass (version-sensitive — one place)."""
+    """Point LF's SFT workflow at our trainer subclass."""
     import llamafactory.train.sft.workflow as wf
 
-    # run_sft references the module-level name, so rebinding it here is sufficient.
     wf.CustomSeq2SeqTrainer = online_trainer_cls
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "LOCAL_RANK" not in os.environ:
+        from llamafactory.extras.misc import get_device_count
+
+        n_gpus = get_device_count()
+        force = os.environ.get("FORCE_TORCHRUN", "").lower() in {"1", "true"}
+        if (force or n_gpus > 1) and n_gpus >= 1:
+            port = os.environ.get("MASTER_PORT") or str(_pick_free_port())
+            cmd = [
+                "torchrun",
+                f"--nproc_per_node={max(1, n_gpus)}",
+                f"--master_port={port}",
+                "-m",
+                "dataos_train.backends.llamafactory.ext.entry",
+                *raw_argv,
+            ]
+            return subprocess.run(cmd, check=False).returncode
+
     ap = argparse.ArgumentParser(prog="dataos_train...ext.entry")
     ap.add_argument("--online-ops", dest="online_ops", default="[]")
     ap.add_argument("config", help="path to the LF train config (json/yaml)")
-    args = ap.parse_args(argv)
+    args = ap.parse_args(raw_argv)
 
-    # Register the templates LF does not ship, exactly as ext/lf_entry does. This entry point is
-    # the ONLY one an online-ops run reaches, and omitting the registration made every such node
-    # die on "Template smollm3 does not exist" — after which the experimenter's only way forward
-    # was another family's template, which silently broke train/eval parity and produced the
-    # 2026-08-11 gsm8k batch's top score under a prompt carrying no system turn at all.
     from .templates import register_all
 
     register_all()
@@ -78,7 +92,6 @@ def main(argv: list[str] | None = None) -> int:
     base_cls = wf.CustomSeq2SeqTrainer
     _patch_workflow_trainer(make_online_trainer(base_cls))
 
-    # LF reads its config from argv (single yaml/json file).
     sys.argv = ["llamafactory-cli", args.config]
     run_exp()
     return 0

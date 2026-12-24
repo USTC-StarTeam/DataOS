@@ -34,6 +34,7 @@ _BLOCKS = {
         "leader/context/role",
         "leader/context/search_discipline",
         "leader/context/operator_selection",
+        "leader/context/dynamics_tools",
     ),
     "experimenter": (
         "experimenter/context/role",

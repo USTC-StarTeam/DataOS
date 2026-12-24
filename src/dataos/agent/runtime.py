@@ -143,6 +143,97 @@ def _exec_text(cfg, cmd: str, *, timeout: int = 25) -> str:
         return ""
 
 
+def _sync_node_dynamics(cfg, study_id: str, name: str, exp_dir: Path) -> tuple[str | None, float]:
+    """Mirror ``<run_root>/dynamics`` into ``<exp_dir>/dynamics`` for local Leader queries.
+
+    Best-effort: never raises or blocks a completed score. Returns ``(local_dynamics_dir, gpu_s)``.
+    """
+    import os
+    import shutil
+    import subprocess
+
+    dest = exp_dir / "dynamics"
+    if (dest / "meta.json").is_file():
+        return _read_dynamics_meta_gpu_s(dest)
+
+    run_root = _run_root(cfg, study_id, name)
+    cluster = _runtime_config(cfg).get("cluster") or {}
+    if not cluster.get("host") and run_root:
+        rr = Path(run_root)
+        for cand_run in (rr, rr / "train"):
+            if (cand_run / "dynamics" / "meta.json").is_file():
+                shutil.copytree(cand_run / "dynamics", dest, dirs_exist_ok=True)
+                return _read_dynamics_meta_gpu_s(dest)
+            if cand_run.is_dir():
+                try:
+                    from dataos_dynamics.recorder import (
+                        collect_llamafactory_dynamics,
+                        collect_verl_dynamics,
+                    )
+
+                    built = collect_llamafactory_dynamics(cand_run) or collect_verl_dynamics(
+                        cand_run
+                    )
+                    if built is not None and (built / "meta.json").is_file():
+                        shutil.copytree(built, dest, dirs_exist_ok=True)
+                        return _read_dynamics_meta_gpu_s(dest)
+                except Exception:  # noqa: BLE001
+                    pass
+        return None, 0.0
+
+    if cluster.get("host") and run_root:
+        remote_probe = (
+            f"for d in {shlex.quote(run_root)}/dynamics {shlex.quote(run_root)}/train/dynamics; do "
+            f"if [ -f \"$d/meta.json\" ]; then tar -C \"$d\" -czf - .; exit 0; fi; done; exit 1"
+        )
+        try:
+            proc = subprocess.run(
+                [
+                    "ssh",
+                    "-i",
+                    os.path.expanduser(str(cluster.get("key", ""))),
+                    "-p",
+                    str(cluster.get("port", 22)),
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "StrictHostKeyChecking=no",
+                    "-o",
+                    "ConnectTimeout=8",
+                    f"{cluster.get('user')}@{cluster['host']}",
+                    remote_probe,
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                dest.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    ["tar", "-C", str(dest), "-xzf", "-"],
+                    input=proc.stdout,
+                    capture_output=True,
+                    timeout=15,
+                    check=True,
+                )
+                if (dest / "meta.json").is_file():
+                    return _read_dynamics_meta_gpu_s(dest)
+        except Exception:  # noqa: BLE001
+            return None, 0.0
+    return None, 0.0
+
+
+def _read_dynamics_meta_gpu_s(dyn_dir: Path) -> tuple[str | None, float]:
+    meta_file = dyn_dir / "meta.json"
+    if not meta_file.is_file():
+        return None, 0.0
+    try:
+        data = json.loads(meta_file.read_text(encoding="utf-8"))
+        gpu_s = float(data.get("dynamics_gpu_seconds") or 0.0)
+    except (OSError, ValueError, TypeError):
+        gpu_s = 0.0
+    return str(dyn_dir), gpu_s
+
+
 def exec_host_command(cfg, argv: list[str], *, timeout: int = 120) -> str:
     """Run one checked command on the configured execution host.
 

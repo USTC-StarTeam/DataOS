@@ -179,6 +179,20 @@ class VerlBackend:
             except (OSError, ValueError):
                 meta = {}
         rows = self._count_rows(rd)
+        artifacts = {
+            "final_model": final,
+            "data": str(rd / "data" / "rl"),
+            "ckpt": str(rd / "verl" / "ckpt"),
+            "logs": str(rd / "logs"),
+        }
+        try:
+            from dataos_dynamics.recorder import collect_verl_dynamics
+
+            dyn_dir = collect_verl_dynamics(rd)
+            if dyn_dir is not None:
+                artifacts["dynamics"] = str(dyn_dir)
+        except Exception:
+            pass
         result = TrainResult(
             spec_id="",
             status=Status.COMPLETED if ok else Status.FAILED,
@@ -186,12 +200,7 @@ class VerlBackend:
             base_model=meta.get("base_model"),
             metrics=parse_metrics(run_dir),
             rows=rows,
-            artifacts={
-                "final_model": final,
-                "data": str(rd / "data" / "rl"),
-                "ckpt": str(rd / "verl" / "ckpt"),
-                "logs": str(rd / "logs"),
-            },
+            artifacts=artifacts,
             # see the llamafactory backend: DataOS report.json has one status, at the top level
             report_fragment={
                 "stages": {"train": {"model_path": final}},

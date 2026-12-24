@@ -267,6 +267,11 @@ def _stamp_report(*, cfg, study_id: str, spec: dict, exp_dir: Path, eval_limit: 
         if isinstance(train, dict) and not train.get("model_path") and train_owned_by_agent:
             train["model_path"] = runtime._paths(cfg, study_id, name, exp_dir)["model"]
     _stamp_measurements(cfg=cfg, study_id=study_id, name=name, report=report)
+    dyn_dir, dyn_gpu_s = runtime._sync_node_dynamics(cfg, study_id, name, exp_dir)
+    if dyn_dir is not None:
+        report["dynamics_path"] = dyn_dir
+        if dyn_gpu_s > 0:
+            report["dynamics_gpu_seconds"] = dyn_gpu_s
     return report
 
 

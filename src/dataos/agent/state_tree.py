@@ -98,6 +98,8 @@ class TreeState:
         model_path,
         eval_limit: int | None = None,
         scripts: dict | None = None,
+        dynamics_path: str | None = None,
+        dynamics_gpu_seconds: float | None = None,
     ) -> None:
         node = self.get(node_id)
         # A cache of the report's own cursor — report.json is the source of truth. `unknown` used
@@ -110,6 +112,10 @@ class TreeState:
             node["model_path"] = model_path
         node["report_path"] = report_path
         node["scripts"] = scripts or {}
+        if dynamics_path:
+            node["dynamics_path"] = dynamics_path
+        if isinstance(dynamics_gpu_seconds, int | float) and dynamics_gpu_seconds > 0:
+            node["dynamics_gpu_seconds"] = float(dynamics_gpu_seconds)
 
     def attach_review(self, node_id: str, *, review_path: str, review: dict) -> None:
         node = self.get(node_id)
@@ -149,11 +155,17 @@ class TreeState:
         return scored[0] if scored else None
 
     def stats(self) -> dict:
-        return {
+        dyn_gpu_s = sum(
+            float(node.get("dynamics_gpu_seconds") or 0.0) for node in self.nodes
+        )
+        out = {
             "n_nodes": len(self.nodes),
             "n_growable": len(self.growable_nodes()),
             "max_depth": max((int(node.get("depth") or 0) for node in self.nodes), default=0),
         }
+        if dyn_gpu_s > 0:
+            out["dynamics_gpu_seconds"] = round(dyn_gpu_s, 2)
+        return out
 
     @staticmethod
     def _score_at(node: dict, full_size: int | None = None) -> str | None:
@@ -196,6 +208,13 @@ class TreeState:
         view is re-sent every round and grows with the tree."""
 
         def summarize(node: dict, *, prose: bool) -> dict:
+            has_dyn = bool(
+                node.get("dynamics_path")
+                or (
+                    node.get("report_path")
+                    and (Path(node["report_path"]).parent / "dynamics" / "meta.json").is_file()
+                )
+            )
             out = {
                 "node_id": node["id"],
                 "parent_node_id": node.get("parent"),
@@ -208,6 +227,8 @@ class TreeState:
                 # as if it were comparable to a full-benchmark one
                 "score": self._score_at(node, full_size),
             }
+            if has_dyn:
+                out["has_dynamics"] = True
             if prose:
                 out["hypothesis"] = node.get("hypothesis")
             return out

@@ -1,0 +1,37 @@
+description: >
+  Leader-only read-only training dynamics diagnostic toolkit (dataos-dynamics).
+  Audience: leader ONLY (never experimenter or investigator). No render params.
+template: |
+  TRAINING DYNAMICS TOOLS (`dataos-dynamics` — read-only, Leader-only).
+  Completed nodes record training-process dynamics (per-step optimization curves, per-sample
+  start/end losses, segmented token-position losses, projected gradient alignments, DPO margins,
+  and RL rollout reward variance) into `<node>/dynamics/`. Instead of relying on static terminal
+  scores alone, inspect nodes with `has_dynamics: true` before finalizing a review or plan using
+  `--project <dynamics_project_dir>` from the turn context:
+
+    1. `dataos-dynamics curve <node_id> --project <dir>`
+       Step-by-step curve (`train_loss`, `val_loss`, `grad_norm`, `token_entropy`, `dpo_margin`,
+       `rl_reward`, `kl`) plus intermediate turning-point detection (underfitting vs overfitted
+       past the turning point vs plateaued).
+    2. `dataos-dynamics sources <node_id> --project <dir> [--by source|domain]`
+       Per-source absorption ledger (`loss_start -> loss_end`, `delta_loss`, `already_easy%`,
+       `unlearned_hard%`, `regressed_fragile%`) plus the pairwise source gradient cosine table
+       showing which sources pull parameters in opposite directions (`cos < 0`).
+    3. `dataos-dynamics token-pos <node_id> --project <dir>`
+       Completion loss split across `prefix` (opening/template format), `body` (core reasoning),
+       and `tail` (answer extraction / EOS termination).
+    4. `dataos-dynamics signal <node_id> --project <dir>`
+       Active non-zero gradient ratio (detecting trivial SFT rows, saturated DPO margins, or
+       zero-variance RL dead prompts) plus branch plasticity/entropy health for choosing
+       `parent_node_id`.
+    5. `dataos-dynamics samples <node_id> --project <dir> --filter <hardest|conflict|easiest|regressed|tail_stuck> -n 10`
+       Print raw prompt/response text alongside dynamics numbers for extreme trained rows to
+       spot formatting bugs, label noise, or conflicting examples directly.
+    6. `dataos-dynamics trace <node_id> --project <dir> [--parent <id>] [--target <domain>]`
+       Parent-vs-child per-domain loss diff, gradient blame (which trained sources/rows opposed
+       the target direction), and candidate-pool prescription.
+
+  All six commands are read-only CPU queries. Do not modify files; translate your findings into
+  `parent_node_id`, `data.sources`, `data.recipe` (including catalog selectors such as
+  `dynamics_attribution_selector` and `dynamics_window_selector`), and `train` in your returned
+  JSON.

@@ -14,6 +14,7 @@ SFT workflow instantiates, so a version bump touches one line there.
 from __future__ import annotations
 
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -130,7 +131,58 @@ class _IndexedCollator:
         return getattr(self._collator, name)
 
 
-def make_online_trainer(base_cls: type) -> type:
+class _DynamicsFlushCallback(TrainerCallback):
+    """Persists the live :class:`InRunDynamicsRecorder` bundle at train end."""
+
+    def __init__(self, recorder: Any, run_dir: str | None) -> None:
+        self.recorder = recorder
+        self.run_dir = run_dir
+
+    def on_step_end(self, args, state, control, **kwargs):  # noqa: ANN001
+        with suppress(Exception):
+            self.recorder.observe_step(
+                {"step": state.global_step, "metrics": getattr(state, "log_history", [])}
+            )
+        return control
+
+    def on_train_end(self, args, state, control, **kwargs):  # noqa: ANN001
+        if getattr(args, "process_index", 0) != 0:
+            return control
+        with suppress(Exception):
+            out = self.run_dir or str(Path(args.output_dir).parent)
+            self.recorder.save(out)
+        return control
+
+
+def _segmented_row_stats(
+    per_token_row: torch.Tensor,
+    mask_row: torch.Tensor,
+    logits_row: torch.Tensor,
+    *,
+    prefix_tokens: int = 12,
+    tail_tokens: int = 12,
+) -> tuple[float | None, float | None, float | None, float | None]:
+    """Compute (prefix_loss, body_loss, tail_loss, token_entropy) under no_grad."""
+    valid = mask_row.bool()
+    vals = per_token_row[valid]
+    n = int(vals.numel())
+    if n == 0:
+        return None, None, None, None
+    p_end = min(max(1, prefix_tokens), max(1, (n + 1) // 2))
+    t_len = min(max(1, tail_tokens), max(1, n - p_end)) if n > 1 else 1
+    t_start = max(p_end if n > 1 else 0, n - t_len)
+    p_val = float(vals[:p_end].mean())
+    t_val = float(vals[t_start:].mean())
+    b_slice = vals[p_end:t_start]
+    b_val = float(b_slice.mean()) if b_slice.numel() > 0 else None
+
+    sel_logits = logits_row[valid].float()
+    log_p = torch.log_softmax(sel_logits, dim=-1)
+    ent = float((-(log_p.exp() * log_p).sum(dim=-1)).mean())
+    return p_val, b_val, t_val, ent
+
+
+def make_online_trainer(base_cls: type, *, run_dir: str | None = None) -> type:
     """Build a trainer subclass of ``base_cls`` (LF's SFT trainer) wired with online hooks."""
 
     class OnlineOpsTrainer(base_cls):  # type: ignore[valid-type, misc]
@@ -144,13 +196,16 @@ def make_online_trainer(base_cls: type) -> type:
             ]
             self._select_sampler_ref: dict[str, Any] = {"sampler": None}
             step_hooks = [h for h in _ACTIVE_HOOKS if getattr(h, "hook_point", "") == "step"]
+            from dataos_dynamics.recorder import InRunDynamicsRecorder
+
+            self._dynamics_recorder = InRunDynamicsRecorder(method="sft")
+            self.add_callback(_DynamicsFlushCallback(self._dynamics_recorder, run_dir))
             if step_hooks:
                 self.add_callback(StepHookCallback(step_hooks))
             if self._select_hooks:
                 self.add_callback(SelectHookCallback(self._select_hooks, self._select_sampler_ref))
-            if self._reweight_hooks or self._select_hooks:
-                self.train_dataset = _IndexedDataset(self.train_dataset)
-                self.data_collator = _IndexedCollator(self.data_collator)
+            self.train_dataset = _IndexedDataset(self.train_dataset)
+            self.data_collator = _IndexedCollator(self.data_collator)
 
         def _get_train_sampler(self, *args: Any, **kwargs: Any):  # noqa: ANN202
             base_sampler = super()._get_train_sampler(*args, **kwargs)
@@ -175,7 +230,9 @@ def make_online_trainer(base_cls: type) -> type:
 
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):  # noqa: ANN001
             row_indices = inputs.pop("__row_index__", None)
-            needs_losses = (self._reweight_hooks or self._select_hooks) and "labels" in inputs
+            needs_losses = "labels" in inputs and (
+                self._reweight_hooks or self._select_hooks or self._dynamics_recorder is not None
+            )
             if not needs_losses:
                 return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
             labels = inputs["labels"]
@@ -189,13 +246,35 @@ def make_online_trainer(base_cls: type) -> type:
             ).view(shift_labels.size(0), -1)
             mask = (shift_labels != -100).to(per_token.dtype)
             per_sample = (per_token * mask).sum(-1) / mask.sum(-1).clamp(min=1.0)
+
+            p_losses: list[float | None] = []
+            b_losses: list[float | None] = []
+            t_losses: list[float | None] = []
+            entropies: list[float | None] = []
+            with torch.no_grad():
+                det_tok = per_token.detach()
+                det_logits = shift_logits.detach()
+                for b_idx in range(det_tok.size(0)):
+                    pv, bv, tv, ev = _segmented_row_stats(det_tok[b_idx], mask[b_idx], det_logits[b_idx])
+                    p_losses.append(pv)
+                    b_losses.append(bv)
+                    t_losses.append(tv)
+                    entropies.append(ev)
+
             batch = {
                 "losses": per_sample.detach().float().cpu().tolist(),
+                "prefix_losses": p_losses,
+                "body_losses": b_losses,
+                "tail_losses": t_losses,
+                "token_entropies": entropies,
                 "row_indices": row_indices,
                 "domains": None,  # reserved by the protocol
                 "step": getattr(self.state, "global_step", 0) or 0,
                 "epoch": int(getattr(self.state, "epoch", None) or 0),
             }
+            if self._dynamics_recorder is not None:
+                with suppress(Exception):
+                    self._dynamics_recorder.observe_batch(batch)
             for hook in self._select_hooks:
                 observe = getattr(hook, "observe", None)
                 if observe is not None:

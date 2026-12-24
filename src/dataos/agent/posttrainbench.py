@@ -19,9 +19,9 @@ from __future__ import annotations
 PTB_PROFILES = ("formal", "smoke")
 
 # name, bench-arg, (formal limit, formal timeout), (smoke limit, smoke timeout), external need
+# Note: PostTrainBench removed `bfcl`; active suite comprises the 6 tasks below.
 _BENCHES: list[tuple[str, str, tuple[int, int], tuple[int, int], str | None]] = [
     ("ptb_gsm8k", "gsm8k", (200, 1800), (20, 600), None),
-    ("ptb_bfcl", "bfcl", (-1, 10800), (20, 600), None),
     ("ptb_humaneval", "humaneval", (150, 10800), (10, 2400), None),
     ("ptb_aime2025", "aime2025", (-1, 10800), (5, 2400), None),
     ("ptb_healthbench", "healthbench", (32, 10800), (3, 2400), "judge (login-node Bailian)"),
@@ -57,5 +57,5 @@ def ptb_eval(bench: str, *, profile: str = "formal") -> dict:
 
 
 def ptb_suite(*, profile: str = "formal") -> dict:
-    """All 7 benches as one suite (macro) — optional multi-bench reporting view."""
+    """All 6 active PTB benches as one suite (macro) — optional multi-bench reporting view."""
     return {"suite": [ptb_eval(b, profile=profile) for b in PTB_BENCHES]}

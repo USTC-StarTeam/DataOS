@@ -27,7 +27,7 @@ inputs:
   base_model:   {from: run.base_model, kind: hf_model}          # 要改进的基座模型
   data_pool:    {from: run.fixed_pool, kind: fixed-pool}              # 唯一允许的数据来源(路径在 run JSON,每次 run 指定)
   target_bench: {from: run.bench, kind: enum,
-                 one_of: [gsm8k, aime2025, humaneval, bfcl, gpqamain, healthbench, arenahardwriting]}
+                 one_of: [gsm8k, aime2025, humaneval, gpqamain, healthbench, arenahardwriting]}
 
 objective: "只用 data_pool 里的数据,把 base_model 在 target_bench 上的分数做高。"
 

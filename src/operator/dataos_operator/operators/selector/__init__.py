@@ -8,6 +8,8 @@ from .complete_dialog_filter import CompleteDialogFilter
 from .composite_deduplicate_selector import CompositeDeduplicateSelector
 from .deduplicate_selector import DeduplicateSelector
 from .delta_loss_selector import DeltaLossSelector
+from .dynamics_attribution_selector import DynamicsAttributionSelector
+from .dynamics_window_selector import DynamicsWindowSelector
 from .embedding_deduplicate_selector import EmbeddingDeduplicateSelector
 from .function_call_filter import FunctionCallFilter
 from .group_aware_selector import GroupAwareSelector
@@ -42,6 +44,8 @@ __all__ = [
     "CompositeDeduplicateSelector",
     "DeduplicateSelector",
     "DeltaLossSelector",
+    "DynamicsAttributionSelector",
+    "DynamicsWindowSelector",
     "EmbeddingDeduplicateSelector",
     "FunctionCallFilter",
     "GroupAwareSelector",

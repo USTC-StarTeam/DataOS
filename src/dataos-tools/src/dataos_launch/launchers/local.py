@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
+import sys
 from contextlib import suppress
 from pathlib import Path
 
@@ -37,7 +39,21 @@ class LocalLauncher(Launcher):
         rc_q = shlex.quote(rc)
         launch = compose_launch_line(job)
         if job.resources.time_h:
-            launch = f"timeout --signal=TERM {int(job.resources.time_h * 3600)} {launch}"
+            secs = max(1, int(job.resources.time_h * 3600))
+            if shutil.which("timeout"):
+                launch = f"timeout --signal=TERM {secs} {launch}"
+            else:
+                py = shlex.quote(sys.executable)
+                guard = shlex.quote(
+                    "import signal,subprocess,sys\n"
+                    "p=subprocess.Popen(['bash','-c',sys.argv[2]])\n"
+                    "try:\n"
+                    " sys.exit(p.wait(timeout=int(sys.argv[1])))\n"
+                    "except subprocess.TimeoutExpired:\n"
+                    " p.send_signal(signal.SIGTERM)\n"
+                    " sys.exit(124)\n"
+                )
+                launch = f"{py} -c {guard} {secs} {shlex.quote(launch)}"
         lines = [
             "#!/bin/bash",
             *build_preamble(job),

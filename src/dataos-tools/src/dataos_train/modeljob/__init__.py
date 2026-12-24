@@ -2,20 +2,32 @@
 
 The layer-2 execution slot of the DataOS operator stack (model × data, one forward
 pass). Peer of the ``TrainSpec`` lifecycle with the same CLI shape; emits
-``scores.jsonl`` instead of a checkpoint. The package is torch-free — torch enters only
-inside :mod:`dataos_train.modeljob.score_entry` at job time.
+``scores.jsonl`` (and optional projected gradient features) instead of a checkpoint.
+The package is torch-free — torch enters only inside
+:mod:`dataos_train.modeljob.score_entry` at job time.
 """
 
 from __future__ import annotations
 
-from .backend import ScoreResult, build, collect, validate
-from .spec import GradientInteraction, Interaction, LossInteraction, ModelJobSpec
+from .backend import FEATURES_FILE, MASK_FILE, ScoreResult, build, collect, validate
+from .spec import (
+    GradientInteraction,
+    Interaction,
+    LossInteraction,
+    Modality,
+    ModelJobSpec,
+    PreferenceInteraction,
+)
 
 __all__ = [
+    "FEATURES_FILE",
+    "MASK_FILE",
     "GradientInteraction",
     "Interaction",
     "LossInteraction",
+    "Modality",
     "ModelJobSpec",
+    "PreferenceInteraction",
     "ScoreResult",
     "build",
     "collect",

@@ -99,7 +99,9 @@ class LessSelector(SelectorOperator):
             state.data["eval_gradient"] = eval_gradient
         scores = self.score_records(candidates, backend, eval_gradient=eval_gradient)
         state.data["scores"] = scores
-        selected = sorted(range(len(scores)), key=lambda index: scores[index], reverse=True)[: self.sample_size]
+        selected = sorted(
+            range(len(scores)), key=lambda index: scores[index], reverse=True
+        )[: self.sample_size]
         return PolicyAction(
             selected_indices=selected,
             metadata={"selector": self.name, "scores": scores},
@@ -122,12 +124,12 @@ class LessSelector(SelectorOperator):
         eval_gradient_array = eval_gradient_array / eval_norm
 
         scores: list[float] = []
-        for index, record in enumerate(records):
+        for record in records:
             gradient = np.asarray(
                 backend.gradient_vector(
                     record,
                     projection_dim=self.projection_dim,
-                    projection_seed=self.projection_seed + index + 1,
+                    projection_seed=self.projection_seed,
                 ),
                 dtype=np.float32,
             )

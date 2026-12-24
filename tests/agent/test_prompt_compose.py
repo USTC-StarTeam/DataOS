@@ -22,6 +22,7 @@ KB_BLOCKS = [b for blocks in _BLOCKS.values() for b in blocks]
 SIGNATURES = {
     "leader/context/operator_selection": "PICK BY `effect`",
     "leader/context/search_discipline": "SEARCH DISCIPLINE",
+    "leader/context/dynamics_tools": "TRAINING DYNAMICS TOOLS",
     "experimenter/context/operator_use": "LOOK BEFORE YOU WRITE",
     "experimenter/context/operator_custom": "HAND-WRITE IT",
     "experimenter/context/training": "DETERMINISTIC via dataos-train",
@@ -60,6 +61,9 @@ def test_leader_prompt_is_bare_of_prior_tips():
     assert "TIPS" not in text                   # bare leader: role + tools + facts only
     assert "10h budget" in text                 # budget_hours rendered into the skeleton
     assert "You are the LEADER" in text
+    assert "dataos-dynamics" in text
+    assert "dataos-dynamics" not in system_prompt("experimenter", _CFG)
+    assert "dataos-dynamics" not in system_prompt("investigator", _CFG)
 
 
 def test_investigator_has_no_training_prose():

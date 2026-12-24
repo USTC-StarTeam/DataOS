@@ -9,8 +9,13 @@ def main(argv: list[str] | None = None) -> int:
     from dataos.core.env import load_dotenv
 
     load_dotenv()
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if raw_args and raw_args[0] == "dynamics":
+        from dataos_dynamics.cli import main as dynamics_main
+
+        return dynamics_main(raw_args[1:])
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_args)
     result = _cmd_run(args)
     print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False, default=str))
     return 0

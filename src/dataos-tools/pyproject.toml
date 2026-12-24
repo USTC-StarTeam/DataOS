@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "dataos-tools"
-version = "0.5.8"
+version = "0.6.0"
 description = "The agent's instruments — data / train / eval — and the launcher that submits them"
 requires-python = ">=3.11"
 authors = [{ name = "USTC-StarTeam" }]
@@ -26,9 +26,16 @@ dependencies = [
 dataos-data = "dataos_data.cli:main"
 dataos-train = "dataos_train.cli:main"
 dataos-eval = "dataos_eval.cli:main"
+dataos-dynamics = "dataos_dynamics.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.6.0"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dataos_launch", "src/dataos_data", "src/dataos_train", "src/dataos_eval"]
+packages = [
+  "src/dataos_launch",
+  "src/dataos_data",
+  "src/dataos_train",
+  "src/dataos_eval",
+  "src/dataos_dynamics",
+]
