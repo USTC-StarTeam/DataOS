@@ -236,33 +236,39 @@ def make_online_trainer(base_cls: type, *, run_dir: str | None = None) -> type:
             if not needs_losses:
                 return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
             labels = inputs["labels"]
-            outputs = model(**inputs)
+            if not self._reweight_hooks:
+                base_loss, outputs = super().compute_loss(
+                    model, inputs, return_outputs=True, **kwargs
+                )
+            else:
+                base_loss = None
+                outputs = model(**inputs)
             logits = outputs.logits
-            shift_logits = logits[..., :-1, :].contiguous()
-            shift_labels = labels[..., 1:].contiguous()
-            loss_fct = torch.nn.CrossEntropyLoss(reduction="none", ignore_index=-100)
-            per_token = loss_fct(
-                shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1)
-            ).view(shift_labels.size(0), -1)
-            mask = (shift_labels != -100).to(per_token.dtype)
-            per_sample = (per_token * mask).sum(-1) / mask.sum(-1).clamp(min=1.0)
 
+            per_sample_list: list[float] = []
             p_losses: list[float | None] = []
             b_losses: list[float | None] = []
             t_losses: list[float | None] = []
             entropies: list[float | None] = []
             with torch.no_grad():
-                det_tok = per_token.detach()
-                det_logits = shift_logits.detach()
-                for b_idx in range(det_tok.size(0)):
-                    pv, bv, tv, ev = _segmented_row_stats(det_tok[b_idx], mask[b_idx], det_logits[b_idx])
+                det_logits = logits[..., :-1, :].detach()
+                shift_labels = labels[..., 1:].contiguous()
+                loss_fct = torch.nn.CrossEntropyLoss(reduction="none", ignore_index=-100)
+                for b_idx in range(det_logits.size(0)):
+                    row_logits = det_logits[b_idx]
+                    row_labels = shift_labels[b_idx]
+                    mask_row = row_labels != -100
+                    row_tok = loss_fct(row_logits.float(), row_labels)
+                    denom_tok = float(mask_row.sum().clamp(min=1).item())
+                    per_sample_list.append(float((row_tok * mask_row.to(row_tok.dtype)).sum().item() / denom_tok))
+                    pv, bv, tv, ev = _segmented_row_stats(row_tok, mask_row, row_logits)
                     p_losses.append(pv)
                     b_losses.append(bv)
                     t_losses.append(tv)
                     entropies.append(ev)
 
             batch = {
-                "losses": per_sample.detach().float().cpu().tolist(),
+                "losses": per_sample_list,
                 "prefix_losses": p_losses,
                 "body_losses": b_losses,
                 "tail_losses": t_losses,
@@ -280,9 +286,32 @@ def make_online_trainer(base_cls: type, *, run_dir: str | None = None) -> type:
                 if observe is not None:
                     with suppress(Exception):
                         observe(batch)
+            if base_loss is not None:
+                return (base_loss, outputs) if return_outputs else base_loss
+
+            shift_logits = logits[..., :-1, :].contiguous()
+            shift_labels = labels[..., 1:].contiguous()
+            loss_fct = torch.nn.CrossEntropyLoss(reduction="none", ignore_index=-100)
+            per_token = loss_fct(
+                shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1)
+            ).view(shift_labels.size(0), -1)
+            mask = (shift_labels != -100).to(per_token.dtype)
             factors = apply_reweight(batch, self._reweight_hooks)
-            weights = torch.tensor(factors, device=per_sample.device, dtype=per_sample.dtype)
-            loss = (per_sample * weights).mean()
+            weights = torch.tensor(factors, device=per_token.device, dtype=per_token.dtype)
+            num_items = kwargs.get("num_items_in_batch")
+            if num_items is not None and getattr(self, "model_accepts_loss_kwargs", False):
+                denom = (
+                    num_items.to(per_token.device)
+                    if torch.is_tensor(num_items)
+                    else float(num_items)
+                )
+                loss = (per_token * mask * weights.unsqueeze(-1)).sum() / denom
+                if getattr(getattr(self, "args", None), "average_tokens_across_devices", False):
+                    n_proc = getattr(getattr(self, "accelerator", None), "num_processes", 1) or 1
+                    loss = loss * n_proc
+            else:
+                per_sample = (per_token * mask).sum(-1) / mask.sum(-1).clamp(min=1.0)
+                loss = (per_sample * weights).mean()
             return (loss, outputs) if return_outputs else loss
 
     return OnlineOpsTrainer

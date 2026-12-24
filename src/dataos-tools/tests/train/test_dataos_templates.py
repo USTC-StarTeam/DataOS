@@ -19,15 +19,15 @@ from dataos_train.backends.llamafactory.ext.templates import (
 
 
 class _Method:
-    def __init__(self, template: str) -> None:
+    def __init__(self, template: str, kind: str = "sft") -> None:
         self.template = template
         self.finetuning_type = "full"
-        self.kind = "sft"
+        self.kind = kind
 
 
 class _Spec:
-    def __init__(self, template: str) -> None:
-        self.method = _Method(template)
+    def __init__(self, template: str, kind: str = "sft") -> None:
+        self.method = _Method(template, kind=kind)
         self.online_ops = None
 
 
@@ -38,15 +38,17 @@ def _backend() -> LlamaFactoryBackend:
 @pytest.mark.parametrize("template", DATAOS_TEMPLATES)
 def test_our_templates_route_through_the_registering_entry(template):
     b = _backend()
-    assert "ext.lf_entry train" in b._train_entry(_Spec(template), template)
+    assert "ext.entry" in b._train_entry(_Spec(template, kind="sft"), template)
+    assert "ext.lf_entry train" in b._train_entry(_Spec(template, kind="dpo"), template)
     assert "ext.lf_entry export" in b._export_entry(template)
 
 
 @pytest.mark.parametrize("template", ["qwen3", "gemma", "smollm"])
 def test_lf_owned_templates_keep_lf_cli(template):
-    """Only what needs the wrapper goes through it — everything else is untouched."""
+    """SFT captures dynamics via ext.entry; non-SFT LF-owned templates keep llamafactory-cli."""
     b = _backend()
-    assert b._train_entry(_Spec(template), template) == "llamafactory-cli train"
+    assert "ext.entry" in b._train_entry(_Spec(template, kind="sft"), template)
+    assert b._train_entry(_Spec(template, kind="dpo"), template) == "llamafactory-cli train"
     assert b._export_entry(template) == "llamafactory-cli export"
 
 
@@ -123,4 +125,5 @@ def test_build_derives_the_template_when_the_plan_omits_it(tmp_path):
     job = LlamaFactoryBackend().build(spec)
     assert "template: smollm3" in job.assets["train_config.yaml"]
     # and the routing follows the RESOLVED value, not the un-copied spec
-    assert "ext.lf_entry train" in job.assets["run_train.sh"]
+    assert "ext.entry" in job.assets["run_train.sh"]
+    assert "ext.lf_entry export" in job.assets["run_train.sh"]

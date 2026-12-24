@@ -311,15 +311,17 @@ class LlamaFactoryBackend:
         return "alpaca"
 
     def _train_entry(self, spec: TrainSpec, template: str) -> str:
-        # Online operators require the patched entrypoint (Milestone 3).
+        # Online operators and SFT training dynamics use the patched SFT entrypoint.
         if spec.online_ops:
             ops = json.dumps([op.model_dump() for op in spec.online_ops])
             return (
                 "python -m dataos_train.backends.llamafactory.ext.entry "
                 f"--online-ops {shlex.quote(ops)} --"
             )
+        if getattr(spec.method, "kind", None) == "sft":
+            return "python -m dataos_train.backends.llamafactory.ext.entry --online-ops '[]' --"
         # Templates LF does not ship (see ext/templates.py) need our registering wrapper; every
-        # other template keeps LF's own console script, so this path carries only what needs it.
+        # other non-SFT template keeps LF's own console script.
         if template in DATAOS_TEMPLATES:
             return "python -m dataos_train.backends.llamafactory.ext.lf_entry train"
         return "llamafactory-cli train"

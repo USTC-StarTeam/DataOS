@@ -245,7 +245,8 @@ def test_build_lora(tmp_path: Path) -> None:
     job = LlamaFactoryBackend().build(spec)
     assert job.command == ["bash", "run_train.sh"]
     s = job.assets["run_train.sh"]
-    assert "dataos_train.data.convert" in s and "llamafactory-cli train" in s
+    assert "dataos_train.data.convert" in s
+    assert "dataos_train.backends.llamafactory.ext.entry --online-ops '[]' --" in s
     assert "--to alpaca --name dataos_sft" in s
     assert "llamafactory-cli export" in s and "final_model" in s
     assert job.env["FORCE_TORCHRUN"] == "1"

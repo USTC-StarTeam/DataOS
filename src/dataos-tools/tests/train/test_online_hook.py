@@ -126,7 +126,7 @@ def test_backend_routes_online_to_ext_entry() -> None:
         )
         .assets["run_train.sh"]
     )
-    assert "llamafactory-cli train" in plain and "ext.entry" not in plain
+    assert "dataos_train.backends.llamafactory.ext.entry --online-ops '[]' --" in plain
 
 
 def test_mutable_subset_sampler() -> None:
