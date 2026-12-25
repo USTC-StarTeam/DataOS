@@ -197,11 +197,13 @@ class EvalStage(Stage):
           shared cluster node and a workstation.
         """
         run_root = shlex.quote(spec.run_dir)
-        eval_py = f"{self.env['tools']['eval_env']['path']}/bin/python"
+        eval_bin = f"{self.env['tools']['eval_env']['path']}/bin"
+        eval_py = f"{eval_bin}/python"
         bridge = self.repo / "configs" / "tasks" / self.task_config / "eval" / "scripts"
         benchmarks = self.repo / "configs" / "tasks" / self.task_config / "benchmarks"
 
         pre_cmds = [
+            f'export PATH={shlex.quote(eval_bin)}"${{PATH:+:$PATH}}"',
             "export TMPDIR=/tmp/job_${SLURM_JOB_ID:-$$}",
             f'mkdir -p "$TMPDIR" "$TMPDIR/culib" {run_root}/cache/torch {run_root}/cache/triton '
             f"{run_root}/cache/inductor",
