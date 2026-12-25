@@ -228,6 +228,14 @@ def make_online_trainer(base_cls: type, *, run_dir: str | None = None) -> type:
                 keep.append("__row_index__")
             return collator
 
+        def create_optimizer(self):  # noqa: ANN202
+            opt = super().create_optimizer()
+            target = getattr(self, "optimizer", None) or opt
+            for group in getattr(target, "param_groups", ()):
+                if isinstance(group, dict) and group.get("foreach") is None:
+                    group["foreach"] = False
+            return opt
+
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):  # noqa: ANN001
             row_indices = inputs.pop("__row_index__", None)
             needs_losses = "labels" in inputs and (
