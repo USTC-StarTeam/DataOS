@@ -929,13 +929,15 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
             ),
         )
 
-        # The SAME budget the stop check above used. On Slurm active-GPU accounting, allow the
-        # round its remaining active GPU time plus non-GPU orchestration/judge headroom (floor 1h).
+        # The SAME budget the stop check above used. On Slurm active-GPU accounting, pass the
+        # remaining active GPU minutes to the prompt while allowing generous wall-clock headroom
+        # (floor 4h) so congested Slurm queue waits cannot prematurely kill a tail-budget round.
         if not cfg.budget.max_wall_clock_s:
             deadline = None
         elif active_s is not None:
             rem_gpu_s = max(0.0, cfg.budget.max_wall_clock_s - active_s)
-            deadline = time.monotonic() + max(3600.0, rem_gpu_s + 2400.0)
+            spec["remaining_minutes"] = max(1, int(rem_gpu_s / 60))
+            deadline = time.monotonic() + max(14400.0, rem_gpu_s + 10800.0)
         else:
             deadline = _budget.credited_deadline(
                 started_at=started, budget=cfg.budget, queue_credit_s=credit

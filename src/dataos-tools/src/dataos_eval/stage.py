@@ -205,8 +205,10 @@ class EvalStage(Stage):
         pre_cmds = [
             f'export PATH={shlex.quote(eval_bin)}"${{PATH:+:$PATH}}"',
             "export TMPDIR=/tmp/job_${SLURM_JOB_ID:-$$}",
-            f'mkdir -p "$TMPDIR" "$TMPDIR/culib" {run_root}/cache/torch {run_root}/cache/triton '
-            f"{run_root}/cache/inductor",
+            f'mkdir -p "$TMPDIR" "$TMPDIR/culib" "$TMPDIR/triton" "$TMPDIR/inductor" '
+            f"{run_root}/cache/torch",
+            'export TRITON_CACHE_DIR="$TMPDIR/triton"',
+            'export TORCHINDUCTOR_CACHE_DIR="$TMPDIR/inductor"',
             "trap 'rm -rf \"$TMPDIR\"' EXIT",
             # triton/inductor compile needs libcuda.so; some nodes ship only libcuda.so.1
             "if [ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]; then",
@@ -226,8 +228,6 @@ class EvalStage(Stage):
         ]
         job_env = {
             "TORCH_HOME": f"{spec.run_dir}/cache/torch",
-            "TRITON_CACHE_DIR": f"{spec.run_dir}/cache/triton",
-            "TORCHINDUCTOR_CACHE_DIR": f"{spec.run_dir}/cache/inductor",
             "POSTTRAINBENCH_BENCHMARKS_DIR": str(benchmarks),
             "HF_DATASETS_CACHE": f"{benchmarks}/hf_datasets",
             "HF_HUB_OFFLINE": "1",

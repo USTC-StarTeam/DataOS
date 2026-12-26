@@ -349,3 +349,47 @@ def test_queue_credit_overlap_math():
     assert f([(350.0, 400.0)], since=250.0) == 50.0
     # clock-skewed row (end < submit) clamps to zero
     assert f([(400.0, 100.0)], since=0.0) == 0.0
+
+
+def test_run_one_absorbs_cli_timeout_when_slurm_queue_wait_grew(tmp_path, monkeypatch):
+    """A cli_agent wall-clock timeout during a long Slurm PENDING wait must continue rather than
+    cancelling the live job when newly accrued q_delta leaves >60s on the credited clock."""
+    from dataos.agent import roles
+
+    cfg = _cfg(tmp_path / "ws")
+    cfg.backend = "cli"
+    exp_root = tmp_path / "ws" / cfg.project_id / "round-0008" / "experiments"
+    spec = {"name": "half_epoch", "remaining_minutes": 18}
+
+    clock = {"now": 1000.0, "q": 500.0}
+    monkeypatch.setattr(roles.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(roles.runtime, "_queue_wait_s", lambda _cfg: clock["q"])
+    monkeypatch.setattr(roles, "system_prompt", lambda *a: "")
+    monkeypatch.setattr(roles, "_task_prompt", lambda **kw: f"task_rem={kw['remaining_minutes']}")
+    monkeypatch.setattr(
+        roles, "_continue_prompt", lambda st, txt, remaining_minutes=None: f"cont_rem={remaining_minutes}"
+    )
+
+    prompts_seen = []
+
+    class Agent:
+        def run(self, prompt, resume=None, timeout=None):
+            prompts_seen.append((prompt, timeout))
+            if len(prompts_seen) == 1:
+                clock["now"] += 3600.0
+                clock["q"] += 3000.0  # 50 min of Slurm PENDING wait during this turn
+                raise RuntimeError("cli_agent timed out after 3600.0s")
+            report_path = exp_root / "half-epoch" / "report.json"
+            report_path.write_text(
+                json.dumps({"id": "exp-1", "status": "completed", "score": 23.5, "stages": {}})
+            )
+            return SimpleNamespace(text="done", session_id="sess-2")
+
+    monkeypatch.setattr(roles, "build_agent", lambda *a, **k: Agent())
+    monkeypatch.setattr(roles, "_stamp_report", lambda **kw: kw["report"])
+
+    _, report = roles._run_one(cfg, "round-0008", spec, exp_root, timeout=3600.0)
+    assert report["status"] == "completed"
+    assert report["score"] == 23.5
+    assert prompts_seen[0] == ("task_rem=18", 3600.0)
+    assert prompts_seen[1] == ("cont_rem=18", 3000.0)

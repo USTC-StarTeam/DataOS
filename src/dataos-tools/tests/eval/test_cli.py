@@ -68,6 +68,8 @@ def test_submit_dry_run_bakes_everything(tmp_path, capsys):
     assert "run_lmeval_eval.py" in cmd and "--limit -1" in cmd
     assert job["env"]["HF_HUB_OFFLINE"] == "1"
     assert any("TRITON_LIBCUDA_PATH" in c for c in job["pre_cmds"])
+    assert any('TRITON_CACHE_DIR="$TMPDIR/triton"' in c for c in job["pre_cmds"])
+    assert any('TORCHINDUCTOR_CACHE_DIR="$TMPDIR/inductor"' in c for c in job["pre_cmds"])
 
 
 def test_submit_clamps_time_to_the_partition_max(tmp_path, capsys):

@@ -592,9 +592,19 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
     started = time.monotonic()
     deadline = started + timeout if timeout else None
     q0 = 0.0 if getattr(cfg, "backend", None) == "stub" else runtime._queue_wait_s(cfg)
-    prompt = _task_prompt(cfg=cfg, study_id=study_id, spec=spec, exp_dir=exp_dir,
-                          eval_limit=eval_limit,
-                          remaining_minutes=int(timeout / 60) if timeout else None)
+    spec_rem_min = spec.get("remaining_minutes")
+    prompt = _task_prompt(
+        cfg=cfg,
+        study_id=study_id,
+        spec=spec,
+        exp_dir=exp_dir,
+        eval_limit=eval_limit,
+        remaining_minutes=(
+            spec_rem_min
+            if spec_rem_min is not None
+            else (int(timeout / 60) if timeout else None)
+        ),
+    )
     last_text = ""
     while True:
         report = _report_from_disk(report_path)
@@ -627,8 +637,29 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
         try:
             res = agent.run(prompt, resume=state.get("session_id"), timeout=remaining)
         except Exception as e:  # noqa: BLE001 — transient transport drops are already retried
-            # (reconnect+resume) inside dataos_agent via CliAgent.run; reaching here means a genuine
-            # blocker or the task-selected execution deadline is spent, so record it and stop.
+            # (reconnect+resume) inside dataos_agent via CliAgent.run; if wall-clock timeout fired
+            # while Slurm queue wait accrued during the turn, credit q_delta and continue.
+            if deadline is not None and "timed out" in str(e).lower():
+                q_delta = (
+                    0.0
+                    if getattr(cfg, "backend", None) == "stub"
+                    else max(0.0, runtime._queue_wait_s(cfg) - q0)
+                )
+                after_q = max(0.0, deadline + q_delta - time.monotonic())
+                if after_q > 60.0:
+                    log.warning(
+                        "experimenter[%s]: cli timeout absorbed by %.1fs Slurm queue wait; "
+                        "continuing (%.1fs left)",
+                        name, q_delta, after_q,
+                    )
+                    prompt = _continue_prompt(
+                        state,
+                        last_text,
+                        remaining_minutes=(
+                            spec_rem_min if spec_rem_min is not None else int(after_q / 60)
+                        ),
+                    )
+                    continue
             state["status"] = "blocked"
             state["last_error"] = str(e)
             _write_state(state_path, state)
@@ -653,7 +684,11 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
             prompt = _continue_prompt(
                 state,
                 last_text,
-                remaining_minutes=int(remaining / 60) if remaining is not None else None,
+                remaining_minutes=(
+                    spec_rem_min
+                    if spec_rem_min is not None
+                    else (int(remaining / 60) if remaining is not None else None)
+                ),
             )
             continue
         if report is not None and report_schema.is_terminal(report):
@@ -674,8 +709,13 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
         log.info("experimenter[%s]: no report.json yet; resuming same session", name)
         _sleep_before_resume(cfg, remaining if remaining is not None else 30.0)
         prompt = _continue_prompt(
-            state, last_text,
-            remaining_minutes=int(remaining / 60) if remaining is not None else None,
+            state,
+            last_text,
+            remaining_minutes=(
+                spec_rem_min
+                if spec_rem_min is not None
+                else (int(remaining / 60) if remaining is not None else None)
+            ),
         )
 
     report = _report_from_disk(report_path)
