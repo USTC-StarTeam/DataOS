@@ -64,18 +64,42 @@ def credited_deadline(*, started_at: float, budget: Budget, queue_credit_s: floa
     return started_at + budget.max_wall_clock_s + credit
 
 
+def remaining_s(
+    *,
+    started_at: float,
+    budget: Budget,
+    now: float | None = None,
+    queue_credit_s: float = 0.0,
+    active_s: float | None = None,
+) -> float | None:
+    """Remaining budget in seconds (Slurm active GPU time when ``active_s`` is given, else
+    credited wall-clock)."""
+    if budget.max_wall_clock_s is None:
+        return None
+    if active_s is not None:
+        return max(0.0, budget.max_wall_clock_s - max(0.0, active_s))
+    deadline = credited_deadline(
+        started_at=started_at, budget=budget, queue_credit_s=queue_credit_s
+    )
+    now = now if now is not None else time.monotonic()
+    return max(0.0, deadline - now)
+
+
 def stop_reason(*, started_at: float, budget: Budget, now: float | None = None,
-                queue_credit_s: float = 0.0, rounds_completed: int = 0) -> str | None:
+                queue_credit_s: float = 0.0, rounds_completed: int = 0,
+                active_s: float | None = None) -> str | None:
     """Return the selected budget's terminal reason, else ``None``.
 
     Iteration budgets are checked first and span resumes through the persisted completed-round
-    count. Wall-clock budgets share :func:`credited_deadline` with the experiment launcher so
-    those two users can never disagree. ``now`` is injectable for tests.
+    count. On Slurm deployments ``active_s`` tracks cumulative GPU execution time directly across
+    resumes; local wall-clock budgets share :func:`credited_deadline` with the experiment launcher.
     """
     if budget.max_rounds is not None and rounds_completed >= budget.max_rounds:
         return "budget:iterations"
     if budget.max_wall_clock_s is None:
         return None
+    if active_s is not None:
+        return "budget:wall_clock" if active_s >= budget.max_wall_clock_s else None
     deadline = credited_deadline(
         started_at=started_at, budget=budget, queue_credit_s=queue_credit_s
     )

@@ -591,6 +591,7 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
 
     started = time.monotonic()
     deadline = started + timeout if timeout else None
+    q0 = 0.0 if getattr(cfg, "backend", None) == "stub" else runtime._queue_wait_s(cfg)
     prompt = _task_prompt(cfg=cfg, study_id=study_id, spec=spec, exp_dir=exp_dir,
                           eval_limit=eval_limit,
                           remaining_minutes=int(timeout / 60) if timeout else None)
@@ -613,8 +614,13 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
             state.pop("last_error", None)
             _write_state(state_path, state)
 
+        q_delta = (
+            0.0
+            if getattr(cfg, "backend", None) == "stub"
+            else max(0.0, runtime._queue_wait_s(cfg) - q0)
+        )
         remaining = None if deadline is None else max(
-            0.0, deadline + runtime._queue_wait_s(cfg) - time.monotonic()
+            0.0, deadline + q_delta - time.monotonic()
         )
         if remaining is not None and remaining <= 0:
             break
@@ -655,8 +661,13 @@ def _run_one(cfg, study_id: str, spec: dict, exp_root: Path, timeout: float | No
             _write_state(state_path, state)
             break
 
+        q_delta = (
+            0.0
+            if getattr(cfg, "backend", None) == "stub"
+            else max(0.0, runtime._queue_wait_s(cfg) - q0)
+        )
         remaining = None if deadline is None else max(
-            0.0, deadline + runtime._queue_wait_s(cfg) - time.monotonic()
+            0.0, deadline + q_delta - time.monotonic()
         )
         if remaining is not None and remaining <= 0:
             break

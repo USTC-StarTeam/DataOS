@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import time
 from pathlib import Path
 
 from dataos.core.study import _slug
@@ -381,6 +382,65 @@ def _queue_wait_s(cfg) -> float:
         except ValueError:
             continue
     return _queue_credit_s(rows, since=_INVOCATION_WALL_START or 0.0)
+
+
+_LAST_SLURM_ACTIVE_S: dict[str, float] = {}
+
+
+def _parse_slurm_active_s(out: str | None) -> float | None:
+    """Parse ``OK <seconds>`` emitted by :func:`_slurm_active_s`."""
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if line.startswith("OK "):
+            try:
+                return max(0.0, float(line.split()[1]))
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def _slurm_active_s(cfg) -> float | None:
+    """Cumulative active Slurm job execution time (seconds) for this run across invocations.
+
+    Returns ``None`` for local/stub runs or when no remote Slurm host is reachable yet, keeping
+    local wall-clock accounting intact. On Slurm deployments, sums ``sacct --format=ElapsedRaw -X``
+    across all jobs recorded under ``runs_base/<project_id>`` (``slurm-<id>.out`` and
+    ``*handle.json``), so scheduler ``PENDING`` wait, agent host turns, and login-node HTTP judge
+    scoring consume zero GPU budget.
+    """
+    if getattr(cfg, "backend", None) == "stub":
+        return None
+    runtime = _runtime_config(cfg)
+    runs_base = (runtime.get("paths") or {}).get("runs_base")
+    if not (runtime.get("cluster") or {}).get("host") or not runs_base:
+        return None
+    project_key = f"{runs_base}/{cfg.project_id}"
+    base = shlex.quote(project_key)
+    remote = (
+        f"if [ ! -d {base} ]; then echo 'OK 0'; exit 0; fi;"
+        f" ids=$( (find {base} -maxdepth 5 -name 'slurm-*.out' 2>/dev/null"
+        " | grep -oP 'slurm-\\K[0-9]+';"
+        f" find {base} -maxdepth 4 -name '*handle.json' 2>/dev/null"
+        " | xargs -r grep -hoP '\"job_id\":\\s*\"?\\K[0-9]+') | sort -u | tr '\\n' ',' );"
+        " ids=${ids%,};"
+        " if [ -z \"$ids\" ]; then echo 'OK 0'; exit 0; fi;"
+        " rows=$(sacct -j \"$ids\" --format=ElapsedRaw -P -n -X 2>/dev/null) || exit 1;"
+        " total=0;"
+        " for v in $rows; do"
+        "   case \"$v\" in ''|*[!0-9]*) ;; *) total=$((total + v)) ;; esac;"
+        " done;"
+        " echo \"OK $total\""
+    )
+    attempts = 2 if project_key in _LAST_SLURM_ACTIVE_S else 1
+    for attempt in range(attempts):
+        parsed = _parse_slurm_active_s(_ssh_text(cfg, remote))
+        if parsed is not None:
+            best = max(_LAST_SLURM_ACTIVE_S.get(project_key, 0.0), parsed)
+            _LAST_SLURM_ACTIVE_S[project_key] = best
+            return best
+        if attempt + 1 < attempts:
+            time.sleep(1.0)
+    return _LAST_SLURM_ACTIVE_S.get(project_key)
 
 def _paths(cfg, study_id: str, name, exp_dir: Path) -> dict:
     """The DETERMINISTIC artifact layout for one experiment (H100 RUN_ROOT + local report).

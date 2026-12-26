@@ -90,26 +90,38 @@ def _publish_live(cfg, *, round_idx: int, phase: str, started: float, now: float
 
     cap = cfg.budget.max_wall_clock_s
     max_rounds = cfg.budget.max_rounds
+    active_s = (
+        None
+        if max_rounds is not None or cfg.backend == "stub"
+        else runtime._slurm_active_s(cfg)
+    )
+    rem_h = _remaining_hours(started, cfg, now, active_s=active_s)
     iterations_used = (
         round_idx + (1 if phase in {"executing", "reviewing"} else 0)
         if max_rounds is not None and round_idx >= 0
         else None
+    )
+    budget_used = (
+        iterations_used
+        if max_rounds is not None
+        else (round(active_s / 3600.0, 4) if active_s is not None else None)
+    )
+    budget_remaining = (
+        max(0, max_rounds - iterations_used)
+        if max_rounds is not None and iterations_used is not None
+        else (round(rem_h, 4) if active_s is not None and rem_h is not None else None)
     )
     monitor.LIVE.publish(
         run_id=cfg.project_id,
         bench=cfg.target_bench,
         round=round_idx,
         phase=phase,
-        remaining_hours=_remaining_hours(started, cfg, now),
+        remaining_hours=rem_h,
         budget_hours=(cap / 3600.0) if cap else None,
         budget_unit="iterations" if max_rounds is not None else "wall_clock",
         budget_limit=max_rounds if max_rounds is not None else ((cap / 3600.0) if cap else None),
-        budget_used=iterations_used,
-        budget_remaining=(
-            max(0, max_rounds - iterations_used)
-            if max_rounds is not None and iterations_used is not None
-            else None
-        ),
+        budget_used=budget_used,
+        budget_remaining=budget_remaining,
         **extra,
     )
     monitor.write_live(Path(cfg.workspace), cfg.project_id)
@@ -263,17 +275,28 @@ def _recent_reviews(proj, *, limit: int = 5) -> list[dict]:
     return rows
 
 
-def _remaining_hours(started: float, cfg: AutoRunConfig, now: float) -> float | None:
-    """What the leader is told it has left — off the SAME deadline the stop check and the
-    experiment launcher use, so the three can never disagree. Reading it off an uncapped
-    credit is how the leader kept planning experiments the launcher would refuse to run."""
+def _remaining_hours(
+    started: float,
+    cfg: AutoRunConfig,
+    now: float,
+    *,
+    active_s: float | None = None,
+) -> float | None:
+    """What the leader is told it has left — off the SAME active/deadline accounting the stop check
+    and the experiment launcher use, so the three can never disagree."""
     if cfg.budget.max_wall_clock_s is None:
         return None
-    credit = runtime._queue_wait_s(cfg)
-    deadline = _budget.credited_deadline(
-        started_at=started, budget=cfg.budget, queue_credit_s=credit
+    if active_s is None and cfg.backend != "stub":
+        active_s = runtime._slurm_active_s(cfg)
+    credit = 0.0 if (cfg.backend == "stub" or active_s is not None) else runtime._queue_wait_s(cfg)
+    rem_s = _budget.remaining_s(
+        started_at=started,
+        budget=cfg.budget,
+        now=now,
+        queue_credit_s=credit,
+        active_s=active_s,
     )
-    return max(0.0, (deadline - now) / 3600.0)
+    return (rem_s / 3600.0) if rem_s is not None else None
 
 
 def _effective_eval_limit(cfg: AutoRunConfig) -> int:
@@ -688,13 +711,19 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
 
     while True:
         now = _clock()
-        credit = 0.0 if cfg.backend == "stub" else runtime._queue_wait_s(cfg)
+        active_s = None if cfg.backend == "stub" else runtime._slurm_active_s(cfg)
+        credit = (
+            0.0
+            if (cfg.backend == "stub" or active_s is not None)
+            else runtime._queue_wait_s(cfg)
+        )
         reason = _budget.stop_reason(
             started_at=started,
             budget=cfg.budget,
             now=now,
             queue_credit_s=credit,
             rounds_completed=round_idx,
+            active_s=active_s,
         )
         if reason:
             log.info("STOP: %s (after %d completed node(s))", reason, round_idx)
@@ -900,14 +929,17 @@ def run_auto(cfg: AutoRunConfig, *, _clock=time.monotonic) -> dict[str, Any]:
             ),
         )
 
-        # The SAME deadline the stop check above used — including this round's queue credit.
-        # Computing it here without the credit is what produced the smol3 batch's 77 zombie
-        # rounds (see budget.credited_deadline).
-        deadline = (
-            _budget.credited_deadline(started_at=started, budget=cfg.budget, queue_credit_s=credit)
-            if cfg.budget.max_wall_clock_s
-            else None
-        )
+        # The SAME budget the stop check above used. On Slurm active-GPU accounting, allow the
+        # round its remaining active GPU time plus non-GPU orchestration/judge headroom (floor 1h).
+        if not cfg.budget.max_wall_clock_s:
+            deadline = None
+        elif active_s is not None:
+            rem_gpu_s = max(0.0, cfg.budget.max_wall_clock_s - active_s)
+            deadline = time.monotonic() + max(3600.0, rem_gpu_s + 2400.0)
+        else:
+            deadline = _budget.credited_deadline(
+                started_at=started, budget=cfg.budget, queue_credit_s=credit
+            )
         roles.fan_out(cfg=cfg, study_id=study_id, specs=[spec], deadline=deadline)
 
         exp_root = Path(cfg.workspace) / cfg.project_id / study_id / "experiments"

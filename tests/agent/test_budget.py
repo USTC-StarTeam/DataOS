@@ -68,3 +68,16 @@ def test_no_wall_clock_budget_has_no_deadline():
     assert budget.credited_deadline(started_at=0.0, budget=Budget(max_wall_clock_s=None)) == float(
         "inf"
     )
+
+
+def test_slurm_active_gpu_time_budget_ignores_wall_clock_and_persists_across_resumes():
+    b = Budget(max_wall_clock_s=18000.0)  # 5 hours active Slurm GPU time
+    # Even if 30,000s of wall-clock have elapsed in queue wait, only 9,000s (2.5h) of GPU ran:
+    assert budget.stop_reason(started_at=0.0, budget=b, now=30000.0, active_s=9000.0) is None
+    assert budget.remaining_s(started_at=0.0, budget=b, now=30000.0, active_s=9000.0) == 9000.0
+    # Once cumulative active GPU time reaches 18,000s (5.0h), stop fires even on a fresh resume:
+    assert (
+        budget.stop_reason(started_at=0.0, budget=b, now=5.0, active_s=18000.0)
+        == "budget:wall_clock"
+    )
+    assert budget.remaining_s(started_at=0.0, budget=b, now=5.0, active_s=18500.0) == 0.0
