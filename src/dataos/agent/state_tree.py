@@ -140,13 +140,19 @@ class TreeState:
         ]
 
     def _scored(self) -> list[dict]:
+        def _caliber_rank(node: dict) -> int:
+            lim = node.get("eval_limit")
+            if lim == -1:
+                return 2
+            return 1 if lim is None else 0
+
         return sorted(
             (
                 node
                 for node in self.nodes
                 if isinstance(node.get("score"), (int, float)) and node.get("model_path")
             ),
-            key=lambda node: node["score"],
+            key=lambda node: (_caliber_rank(node), node["score"]),
             reverse=True,
         )
 

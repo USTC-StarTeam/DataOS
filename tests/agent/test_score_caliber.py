@@ -95,3 +95,13 @@ def test_review_prompt_asks_for_the_verdict():
 
     text = prompt.render("leader/turn/review", context_json="{}")
     assert "prediction" in text and "expected_signal" in text
+
+
+def test_best_node_prefers_full_eval_over_higher_sampled_probe(tmp_path):
+    t = _tree(tmp_path)
+    full_id = _add_scored(t, score=89.16, eval_limit=-1, name="full_confirm")
+    _add_scored(t, score=90.43, eval_limit=439, name="subset_probe")
+    best = t.best_node()
+    assert best is not None
+    assert best["id"] == full_id
+    assert best["score"] == 89.16
