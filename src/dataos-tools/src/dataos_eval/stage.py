@@ -206,9 +206,11 @@ class EvalStage(Stage):
             f'export PATH={shlex.quote(eval_bin)}"${{PATH:+:$PATH}}"',
             "export TMPDIR=/tmp/job_${SLURM_JOB_ID:-$$}",
             f'mkdir -p "$TMPDIR" "$TMPDIR/culib" "$TMPDIR/triton" "$TMPDIR/inductor" '
-            f"{run_root}/cache/torch",
+            f'"$TMPDIR/vllm" "$TMPDIR/flashinfer" {run_root}/cache/torch',
             'export TRITON_CACHE_DIR="$TMPDIR/triton"',
             'export TORCHINDUCTOR_CACHE_DIR="$TMPDIR/inductor"',
+            'export VLLM_CACHE_ROOT="$TMPDIR/vllm"',
+            'export FLASHINFER_WORKSPACE_BASE="$TMPDIR/flashinfer"',
             "trap 'rm -rf \"$TMPDIR\"' EXIT",
             # triton/inductor compile needs libcuda.so; some nodes ship only libcuda.so.1
             "if [ -e /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]; then",

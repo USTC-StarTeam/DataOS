@@ -190,3 +190,30 @@ def test_cleanup_signals_private_group_even_after_parent_exit(evaluator, monkeyp
     assert signals == [
         (123456, evaluator.signal.SIGTERM), (123456, evaluator.signal.SIGKILL),
     ]
+
+
+@pytest.mark.parametrize("family", ["smollm3", "gemma3"])
+def test_smollm3_and_gemma3_disable_2d_compile_fusions_across_direct_and_server(
+    evaluator, tmp_path, monkeypatch, family,
+):
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": family}))
+    direct = evaluator.direct_vllm_model_args(
+        "gpqamain", str(tmp_path), tmp_path / "template.jinja", tensor_parallel_size=2,
+    )
+    assert direct["enforce_eager"] is True
+    assert direct["disable_custom_all_reduce"] is True
+
+    commands = []
+    monkeypatch.setattr(evaluator, "find_free_port", lambda: 12345)
+    monkeypatch.setattr(evaluator, "wait_for_health", lambda *_, **__: None)
+    monkeypatch.setattr(
+        evaluator.subprocess, "Popen",
+        lambda command, **_: commands.append(command) or SimpleNamespace(),
+    )
+    evaluator.start_vllm_server(
+        "gsm8k", str(tmp_path), tmp_path / "template.jinja", family, tmp_path,
+        tensor_parallel_size=2,
+    )
+    assert "--enforce-eager" in commands[0]
+    assert "--disable-custom-all-reduce" in commands[0]
+    assert commands[0][commands[0].index("--max-model-len") + 1] == "32768"

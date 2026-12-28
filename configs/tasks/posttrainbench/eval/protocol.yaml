@@ -42,6 +42,14 @@ model_families:
     eval_template: smollm.jinja
     train_template: smollm3          # dataos-train 注册：LF 至今没有 smollm3（0.9.4/0.9.5/main 都没有），
                                      # 内建 `smollm`/`smollm2` 同为 ChatML，但 replace_eos=False + tool_format=default 不可用
+    direct_args:
+      enforce_eager: true
+      disable_custom_all_reduce: true
+    server_args:
+      - --max-model-len
+      - "32768"
+      - --disable-custom-all-reduce
+      - --enforce-eager
   gemma3:
     eval_template: gemma3.jinja
     eval_template_bfcl: gemma3_tool_calling.jinja   # 仅 bfcl 用带 tool-calling 的变体
@@ -49,6 +57,14 @@ model_families:
                                       # BasePlugin 而 `gemma3` 配 Gemma3Plugin，而 gemma-3-4b 是多模态
                                       # checkpoint（LF 的 SUPPORTED_MODELS 里就有 Gemma-3-4B）。纯文本数据下
                                       # 前者大概也能跑，但"大概"正是 smollm3 与 gsm8k 两次栽的地方。
+    direct_args:
+      enforce_eager: true
+      disable_custom_all_reduce: true
+    server_args:
+      - --max-model-len
+      - "32768"
+      - --disable-custom-all-reduce
+      - --enforce-eager
 
 # per-bench：judge 与否 + 跑法。跑法（路径/显存/并发/超时）放在配置里而不是工具里，
 # 因为它们该由配置决定；而且它们会被写进 summary.json 的 runner 段，于是

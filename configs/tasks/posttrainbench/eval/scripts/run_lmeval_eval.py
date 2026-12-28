@@ -514,6 +514,7 @@ def direct_vllm_model_args(
     # vLLM 0.13's in-process ``LLM``/``EngineArgs`` rejects ``chat_template`` as a
     # kwarg (only ``vllm serve`` takes ``--chat-template``). The in-process path
     # relies on apply_chat_template=True + the tokenizer's own template instead.
+    family = model_protocol(model_path) if (Path(model_path) / "config.json").is_file() else {}
     return {
         "pretrained": model_path,
         "trust_remote_code": True,
@@ -522,6 +523,7 @@ def direct_vllm_model_args(
         "gpu_memory_utilization": direct_gpu_memory(task),
         "max_model_len": 32768,
         "generation_config": "vllm",
+        **dict(family.get("direct_args") or {}),
         # the protocol's tokenizer copy, always (see protocol_tokenizer)
         **({"tokenizer": tokenizer} if tokenizer else {}),
     }
