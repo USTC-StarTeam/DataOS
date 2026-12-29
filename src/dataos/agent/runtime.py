@@ -399,14 +399,38 @@ def _parse_slurm_active_s(out: str | None) -> float | None:
     return None
 
 
-def _slurm_active_s(cfg) -> float | None:
-    """Cumulative active Slurm job execution time (seconds) for this run across invocations.
+def _local_active_s_script(base_quoted: str) -> str:
+    """Shell snippet summing completed ``*.elapsed`` plus live ``*.start`` job seconds."""
+    return (
+        f"if [ ! -d {base_quoted} ]; then echo 'OK 0'; exit 0; fi;"
+        " now=$(date +%s); total=0;"
+        f" for f in $(find {base_quoted} -maxdepth 6 -name '*.elapsed' 2>/dev/null); do"
+        "   v=$(cat \"$f\" 2>/dev/null || echo 0);"
+        "   case \"$v\" in ''|*[!0-9]*) ;; *) total=$((total + v)) ;; esac;"
+        " done;"
+        f" for s in $(find {base_quoted} -maxdepth 6 -name '*.start' 2>/dev/null); do"
+        "   stem=\"${s%.start}\";"
+        "   if [ ! -f \"$stem.elapsed\" ] && [ ! -f \"$stem.rc\" ] && [ -f \"$stem.pid\" ]; then"
+        "     pid=$(cat \"$stem.pid\" 2>/dev/null || echo '');"
+        "     t0=$(cat \"$s\" 2>/dev/null || echo 0);"
+        "     if [ -n \"$pid\" ] && kill -0 \"$pid\" 2>/dev/null; then"
+        "       case \"$t0\" in ''|*[!0-9]*) ;; *)"
+        "         [ \"$now\" -gt \"$t0\" ] && total=$((total + now - t0)) ;; esac;"
+        "     fi;"
+        "   fi;"
+        " done;"
+        " echo \"OK $total\""
+    )
 
-    Returns ``None`` for local/stub runs or when no remote Slurm host is reachable yet, keeping
-    local wall-clock accounting intact. On Slurm deployments, sums ``sacct --format=ElapsedRaw -X``
-    across all jobs recorded under ``runs_base/<project_id>`` (``slurm-<id>.out`` and
-    ``*handle.json``), so scheduler ``PENDING`` wait, agent host turns, and login-node HTTP judge
-    scoring consume zero GPU budget.
+
+def _slurm_active_s(cfg) -> float | None:
+    """Cumulative active job execution time (seconds) for this run across invocations.
+
+    Returns ``None`` for local/stub runs without a remote exec host, keeping local wall-clock
+    accounting intact. On remote Slurm deployments, sums ``sacct --format=ElapsedRaw -X`` across
+    all jobs recorded under ``runs_base/<project_id>``. On remote ``kind=local`` GPU hosts (e.g.
+    SSH-attached single-GPU runtimes using ``LocalLauncher``), sums ``logs/*.elapsed`` plus live
+    in-flight ``logs/*.start`` seconds so agent host turns consume zero GPU budget.
     """
     if getattr(cfg, "backend", None) == "stub":
         return None
@@ -416,21 +440,25 @@ def _slurm_active_s(cfg) -> float | None:
         return None
     project_key = f"{runs_base}/{cfg.project_id}"
     base = shlex.quote(project_key)
-    remote = (
-        f"if [ ! -d {base} ]; then echo 'OK 0'; exit 0; fi;"
-        f" ids=$( (find {base} -maxdepth 5 -name 'slurm-*.out' 2>/dev/null"
-        " | grep -oP 'slurm-\\K[0-9]+';"
-        f" find {base} -maxdepth 4 -name '*handle.json' 2>/dev/null"
-        " | xargs -r grep -hoP '\"job_id\":\\s*\"?\\K[0-9]+') | sort -u | tr '\\n' ',' );"
-        " ids=${ids%,};"
-        " if [ -z \"$ids\" ]; then echo 'OK 0'; exit 0; fi;"
-        " rows=$(sacct -j \"$ids\" --format=ElapsedRaw -P -n -X 2>/dev/null) || exit 1;"
-        " total=0;"
-        " for v in $rows; do"
-        "   case \"$v\" in ''|*[!0-9]*) ;; *) total=$((total + v)) ;; esac;"
-        " done;"
-        " echo \"OK $total\""
-    )
+    kind = str(runtime.get("kind") or "slurm")
+    if kind == "local":
+        remote = _local_active_s_script(base)
+    else:
+        remote = (
+            f"if [ ! -d {base} ]; then echo 'OK 0'; exit 0; fi;"
+            f" ids=$( (find {base} -maxdepth 5 -name 'slurm-*.out' 2>/dev/null"
+            " | grep -oP 'slurm-\\K[0-9]+';"
+            f" find {base} -maxdepth 4 -name '*handle.json' 2>/dev/null"
+            " | xargs -r grep -hoP '\"job_id\":\\s*\"?\\K[0-9]+') | sort -u | tr '\\n' ',' );"
+            " ids=${ids%,};"
+            " if [ -z \"$ids\" ]; then echo 'OK 0'; exit 0; fi;"
+            " rows=$(sacct -j \"$ids\" --format=ElapsedRaw -P -n -X 2>/dev/null) || exit 1;"
+            " total=0;"
+            " for v in $rows; do"
+            "   case \"$v\" in ''|*[!0-9]*) ;; *) total=$((total + v)) ;; esac;"
+            " done;"
+            " echo \"OK $total\""
+        )
     attempts = 2 if project_key in _LAST_SLURM_ACTIVE_S else 1
     for attempt in range(attempts):
         parsed = _parse_slurm_active_s(_ssh_text(cfg, remote))

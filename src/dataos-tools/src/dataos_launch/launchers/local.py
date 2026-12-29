@@ -35,8 +35,11 @@ class LocalLauncher(Launcher):
         pass
 
     def render(self, job: Job) -> str:
-        rc = f"{job.run_dir}/logs/{job.job_name}.rc"
-        rc_q = shlex.quote(rc)
+        log_base = f"{job.run_dir}/logs/{job.job_name}"
+        rc_q = shlex.quote(f"{log_base}.rc")
+        pid_q = shlex.quote(f"{log_base}.pid")
+        start_q = shlex.quote(f"{log_base}.start")
+        el_q = shlex.quote(f"{log_base}.elapsed")
         launch = compose_launch_line(job)
         if job.resources.time_h:
             secs = max(1, int(job.resources.time_h * 3600))
@@ -58,8 +61,15 @@ class LocalLauncher(Launcher):
             "#!/bin/bash",
             *build_preamble(job),
             "set +e",  # capture the real exit code instead of aborting on it
+            "_dataos_t0=$(date +%s)",
+            f"echo $$ > {pid_q}.tmp && mv {pid_q}.tmp {pid_q}",
+            f"echo $_dataos_t0 > {start_q}.tmp && mv {start_q}.tmp {start_q}",
             launch,
             "code=$?",
+            "_dataos_t1=$(date +%s)",
+            "_dataos_el=$((_dataos_t1 - _dataos_t0))",
+            "[ $_dataos_el -lt 0 ] && _dataos_el=0",
+            f"echo $_dataos_el > {el_q}.tmp && mv {el_q}.tmp {el_q}",
             # Atomic rc so status sees the whole file.
             f"echo $code > {rc_q}.tmp && mv {rc_q}.tmp {rc_q}",
             # Reap whatever the job left in this process group. A Slurm job gets this free from
@@ -78,9 +88,10 @@ class LocalLauncher(Launcher):
 
     def dispatch(self, job: Job, script: Path) -> Handle:
         run_dir = Path(job.run_dir)
-        rc = run_dir / "logs" / f"{job.job_name}.rc"
-        if rc.exists():
-            rc.unlink()
+        for suffix in (".rc", ".pid", ".start", ".elapsed"):
+            stale = run_dir / "logs" / f"{job.job_name}{suffix}"
+            if stale.exists():
+                stale.unlink()
         out = run_dir / "logs" / f"{job.job_name}.out"
         fout = open(out, "wb")  # noqa: SIM115 - handed to the child; closed when it exits
         proc = subprocess.Popen(

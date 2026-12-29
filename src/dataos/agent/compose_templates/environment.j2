@@ -19,6 +19,9 @@
 
 提交/轮询/取消**不在这里**:三个阶段各有自己的工具(dataos-data / dataos-train / dataos-eval),
 submit·status·cancel 都由它们提供,调度参数由配置解析,你不需要也不应该手写 sbatch。
+{% if env.kind == "local" %}
+⚠️ 本环境为单机直连 GPU 主机(`kind: local`,无 Slurm 调度器,不存在 `sbatch`/`squeue`/`sacct` 命令):所有作业均由 `dataos-data` / `dataos-train` / `dataos-eval` 的 `submit` / `status` / `collect` / `cancel` 通过 `LocalLauncher` 直接在远端 GPU 主机后台拉起并写 `logs/<job>.out` 与 `logs/<job>.rc`,请勿调用任何 Slurm 命令。
+{% endif %}
 临时脚本(探查 pool schema 之类)用 `dataos-data probe` —— 同一套作业环境,不检查数据产出。
 
 `ctx.run_root` 你自己选,但**必须落在 {{ run.runs_base }} 下**(否则 fetch/隔离失效)。

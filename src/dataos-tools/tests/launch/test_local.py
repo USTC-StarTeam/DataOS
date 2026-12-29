@@ -74,3 +74,6 @@ def test_time_h_is_a_real_ceiling(tmp_path) -> None:
     handle = launcher.submit(_job(tmp_path, ["sleep", "60"], resources=Resources(
         gpus=0, cpus=1, time_h=1 / 3600)))  # one second
     assert _await(launcher, handle) == Status.TIMEOUT
+    elapsed = int((tmp_path / "logs" / "j1.elapsed").read_text().strip())
+    assert elapsed >= 1
+

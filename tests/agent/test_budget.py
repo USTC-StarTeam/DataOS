@@ -81,3 +81,20 @@ def test_slurm_active_gpu_time_budget_ignores_wall_clock_and_persists_across_res
         == "budget:wall_clock"
     )
     assert budget.remaining_s(started_at=0.0, budget=b, now=5.0, active_s=18500.0) == 0.0
+
+
+def test_remote_local_launcher_active_seconds_probe(tmp_path):
+    import shlex
+    import subprocess
+    from dataos.agent import runtime
+
+    run1 = tmp_path / "proj" / "round-0001" / "exp1" / "logs"
+    run2 = tmp_path / "proj" / "round-0002" / "exp2" / "logs"
+    run1.mkdir(parents=True)
+    run2.mkdir(parents=True)
+    (run1 / "train.elapsed").write_text("120\n", encoding="utf-8")
+    (run2 / "eval.elapsed").write_text("45\n", encoding="utf-8")
+    script = runtime._local_active_s_script(shlex.quote(str(tmp_path / "proj")))
+    out = subprocess.check_output(["bash", "-c", script], text=True)
+    assert runtime._parse_slurm_active_s(out) == 165.0
+
