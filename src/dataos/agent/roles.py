@@ -452,7 +452,8 @@ def _task_prompt(*, cfg, study_id: str, spec: dict, exp_dir: Path, eval_limit: i
         or cfg.h100_base_model
     )
     data = spec.get("data") or {}
-    recipe = data
+    train = spec.get("train") or {}
+    _, recipe = _train_spec.split_online_ops(train, data)
     runtime_block = _runtime_prompt_block(
         cfg=cfg, study_id=study_id, spec=spec, exp_dir=exp_dir, eval_limit=eval_limit,
     )
@@ -460,7 +461,6 @@ def _task_prompt(*, cfg, study_id: str, spec: dict, exp_dir: Path, eval_limit: i
         cfg, parent_model=parent_model, eval_limit=eval_limit,
     )
     stage_blocks = _stages.render_stage_blocks(_stages.build_stages(resolved))
-    train = spec.get("train") or {}
     train_frozen = (
         resolved.get("task", {}).get("stages", {}).get("train", {}).get("ownership")
         == "frozen"
@@ -470,6 +470,7 @@ def _task_prompt(*, cfg, study_id: str, spec: dict, exp_dir: Path, eval_limit: i
         ts = _train_spec.build_train_spec(
             resolved, name=spec["name"], plan_train=train, parent_model=parent_model,
             run_root=run_root, time_h=2.0 if cfg.ptb_profile == "smoke" else 10.0,
+            plan_data=data,
         )
         train_spec_json = json.dumps(ts, ensure_ascii=False, indent=2)
     turn = runtime_compose.task_agent_config(cfg).get("turns") or {}

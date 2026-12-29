@@ -33,7 +33,9 @@ class ExperimentPlan(BaseModel):
     )
     train: dict = Field(
         default_factory=dict,
-        description="SFT hyperparameters; do not include model_name_or_path",
+        description="SFT hyperparameters plus optional online_ops "
+        '([{"op": "loss_reweighter"|"loss_selector"|"delta_loss_selector", "params": {...}}]); '
+        "do not include model_name_or_path",
     )
     eval_limit: int | None = Field(
         default=None,

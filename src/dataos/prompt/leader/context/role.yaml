@@ -65,7 +65,9 @@ template: |
   TRAIN — continue fine-tuning the selected PARENT MODEL. `train` is forwarded verbatim to
   LLaMA-Factory; you MAY use ANY LLaMA-Factory training key (finetuning_type "lora"|"full",
   learning_rate, num_train_epochs, per_device_train_batch_size, gradient_accumulation_steps,
-  lora_rank, lora_alpha, cutoff_len, stage, lora_target, …). The training METHOD and ALL its
+  lora_rank, lora_alpha, cutoff_len, stage, lora_target, …), plus optional `online_ops`
+  (`[{"op": "loss_reweighter"|"loss_selector"|"delta_loss_selector", "params": {...}}]`) for
+  training-time per-batch reweighting or epoch-boundary selection. The training METHOD and ALL its
   hyperparameters are YOUR design — "lora" vs "full" full-parameter SFT is a real experiment
   axis. We give you only the RESOURCES and the BUDGET (in the context); you design the training
   plan. Plan each experiment to FINISH within the remaining budget (`budget.remaining_hours`),

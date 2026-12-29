@@ -11,6 +11,7 @@ import numpy as np
 from dataos_operator.core import Record, SelectorOperator
 from dataos_operator.core.contracts import get_field
 from dataos_operator.core.selection import numeric, stable_fraction
+from dataos_operator.scoring import compute_gradient_features, resolve_model_path
 from dataos_operator.view import DatasetView
 
 
@@ -66,6 +67,13 @@ class DynamicsAttributionSelector(SelectorOperator):
         failure_prototypes: Sequence[Sequence[float]] | None = None,
         failure_weights: Sequence[float] | None = None,
         anchor_prototypes: Sequence[Sequence[float]] | None = None,
+        failure_data: Any = None,
+        anchor_data: Any = None,
+        model_path: str | None = None,
+        projection_dim: int = 512,
+        projection_seed: int = 42,
+        lora_r: int = 8,
+        max_length: int = 1024,
         fail_align_key: str = "metadata.dynamics.fail_align",
         anchor_conflict_key: str = "metadata.dynamics.anchor_conflict",
         forgetting_lambda: float = 0.5,
@@ -85,6 +93,13 @@ class DynamicsAttributionSelector(SelectorOperator):
             failure_prototypes=failure_prototypes,
             failure_weights=failure_weights,
             anchor_prototypes=anchor_prototypes,
+            failure_data=failure_data,
+            anchor_data=anchor_data,
+            model_path=model_path,
+            projection_dim=projection_dim,
+            projection_seed=projection_seed,
+            lora_r=lora_r,
+            max_length=max_length,
             fail_align_key=fail_align_key,
             anchor_conflict_key=anchor_conflict_key,
             forgetting_lambda=forgetting_lambda,
@@ -103,8 +118,8 @@ class DynamicsAttributionSelector(SelectorOperator):
             raise ValueError("coverage_gamma must be non-negative")
         if shortlist_multiplier < 1:
             raise ValueError("shortlist_multiplier must be >= 1")
-        if batch_size <= 0:
-            raise ValueError("batch_size must be greater than zero")
+        if batch_size <= 0 or projection_dim <= 0 or lora_r <= 0 or max_length <= 0:
+            raise ValueError("batch_size, projection_dim, lora_r, and max_length must be > 0")
 
         self.sample_size = sample_size
         self.candidate_features_path = candidate_features_path
@@ -114,6 +129,13 @@ class DynamicsAttributionSelector(SelectorOperator):
         self.failure_prototypes = failure_prototypes
         self.failure_weights = failure_weights
         self.anchor_prototypes = anchor_prototypes
+        self.failure_data = failure_data
+        self.anchor_data = anchor_data
+        self.model_path = model_path
+        self.projection_dim = projection_dim
+        self.projection_seed = projection_seed
+        self.lora_r = lora_r
+        self.max_length = max_length
         self.fail_align_key = fail_align_key
         self.anchor_conflict_key = anchor_conflict_key
         self.forgetting_lambda = forgetting_lambda
@@ -184,11 +206,20 @@ class DynamicsAttributionSelector(SelectorOperator):
             return unit[valid] if np.any(valid) else None
         return None
 
-    def _base_utilities_from_features(self, cand_mat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _base_utilities_from_features(
+        self,
+        cand_mat: np.ndarray,
+        *,
+        auto_fail: np.ndarray | None = None,
+        auto_anchor: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         cand_unit, cand_valid = _normalize_rows(cand_mat)
         n = cand_unit.shape[0]
 
         fail_protos = self._load_prototypes(self.failure_features_path, self.failure_prototypes)
+        if fail_protos is None and auto_fail is not None and len(auto_fail) > 0:
+            unit, valid = _normalize_rows(auto_fail)
+            fail_protos = unit[valid] if np.any(valid) else None
         if fail_protos is not None and len(fail_protos) > 0:
             if self.failure_weights is not None:
                 w = np.asarray(self.failure_weights, dtype=np.float32)
@@ -206,6 +237,9 @@ class DynamicsAttributionSelector(SelectorOperator):
         term_forget = np.zeros(n, dtype=np.float32)
         if self.forgetting_lambda > 0:
             anc_protos = self._load_prototypes(self.anchor_features_path, self.anchor_prototypes)
+            if anc_protos is None and auto_anchor is not None and len(auto_anchor) > 0:
+                unit, valid = _normalize_rows(auto_anchor)
+                anc_protos = unit[valid] if np.any(valid) else None
             if anc_protos is not None and len(anc_protos) > 0:
                 # Penalize negative cosine against each anchor prototype: max(0, -cos(g_x, g_a)).
                 sims = cand_unit @ anc_protos.T  # [N, A]
@@ -215,6 +249,37 @@ class DynamicsAttributionSelector(SelectorOperator):
         base_u = term_repair - float(self.forgetting_lambda) * term_forget
         base_u[~cand_valid] = -1e9
         return base_u, cand_unit
+
+    def _auto_project(
+        self, candidates: Any
+    ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None] | None:
+        resolved_model = resolve_model_path(self.model_path)
+        if not resolved_model:
+            return None
+        groups = [candidates]
+        has_fail = self.failure_data is not None
+        has_anc = self.anchor_data is not None
+        if has_fail:
+            groups.append(self.failure_data)
+        if has_anc:
+            groups.append(self.anchor_data)
+        mats = compute_gradient_features(
+            groups,
+            model_path=resolved_model,
+            projection_dim=self.projection_dim,
+            projection_seed=self.projection_seed,
+            lora_r=self.lora_r,
+            max_length=self.max_length,
+        )
+        idx = 1
+        fail_mat = None
+        anc_mat = None
+        if has_fail:
+            fail_mat = mats[idx]
+            idx += 1
+        if has_anc:
+            anc_mat = mats[idx]
+        return mats[0], fail_mat, anc_mat
 
     def _select_from_utilities(
         self,
@@ -274,6 +339,20 @@ class DynamicsAttributionSelector(SelectorOperator):
             div_unit = self._resolve_diversity_matrix(n, cand_unit, view.source_indices)
             return sorted(self._select_from_utilities(base_u, div_unit))
 
+        has_precomputed = (
+            self.fail_align_key in view.derived_columns
+            or get_field(view[0], self.fail_align_key, None) is not None
+        )
+        if not has_precomputed:
+            auto = self._auto_project(view)
+            if auto is not None:
+                c_mat, f_mat, a_mat = auto
+                base_u, cand_unit = self._base_utilities_from_features(
+                    c_mat, auto_fail=f_mat, auto_anchor=a_mat
+                )
+                div_unit = self._resolve_diversity_matrix(n, cand_unit, view.source_indices)
+                return sorted(self._select_from_utilities(base_u, div_unit))
+
         cols = [self.fail_align_key]
         has_conflict = self.anchor_conflict_key in view.derived_columns
         if has_conflict:
@@ -299,6 +378,16 @@ class DynamicsAttributionSelector(SelectorOperator):
             base_u, cand_unit = self._base_utilities_from_features(cand_mat)
             div_unit = self._resolve_diversity_matrix(n, cand_unit, None)
             return self._select_from_utilities(base_u, div_unit)
+
+        if any(get_field(rec, self.fail_align_key, None) is None for rec in records):
+            auto = self._auto_project(records)
+            if auto is not None:
+                c_mat, f_mat, a_mat = auto
+                base_u, cand_unit = self._base_utilities_from_features(
+                    c_mat, auto_fail=f_mat, auto_anchor=a_mat
+                )
+                div_unit = self._resolve_diversity_matrix(n, cand_unit, None)
+                return self._select_from_utilities(base_u, div_unit)
 
         base_u = np.zeros(n, dtype=np.float32)
         for pos, rec in enumerate(records):

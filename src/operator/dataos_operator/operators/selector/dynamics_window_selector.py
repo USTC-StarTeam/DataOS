@@ -16,6 +16,7 @@ from dataos_operator.core.selection import (
     stable_fraction,
     stratum_label,
 )
+from dataos_operator.scoring import compute_loss_scores, resolve_model_path
 from dataos_operator.view import DatasetView
 
 
@@ -49,14 +50,15 @@ def _load_external_scores(
 class DynamicsWindowSelector(SelectorOperator):
     """Filter out dead/saturated and unlearnable/noisy samples using training dynamics windows.
 
-    Implementation: keep candidates whose dynamics signal (read from ``signal_key`` or an
-    external ``scores_jsonl_path`` emitted by ``modeljob`` / ``dynamics/samples.jsonl``) lies
-    inside the active-gradient sweet spot ``[min_signal, max_signal]``, then rank toward
-    ``target_signal`` (or highest signal when ``target_signal`` is None) up to ``sample_size``.
-    When ``strata_keys`` is provided, quotas are preserved proportionally across sources/domains
-    so pruning trivial or noisy rows never collapses domain coverage. Supports both ``Dataset``
-    and index-preserving ``DatasetView``.
-    Dependency: pure-rule operator, no external dependencies.
+    Implementation: keep candidates whose dynamics signal (read from ``signal_key``, an external
+    ``scores_jsonl_path``, or auto-scored on GPU against ``model_path`` / ``DATAOS_PARENT_MODEL``
+    with exact 0..N-1 position alignment when precomputed scores are absent) lies inside the
+    active-gradient sweet spot ``[min_signal, max_signal]``, then rank toward ``target_signal``
+    (or highest signal when ``target_signal`` is None) up to ``sample_size``. When ``strata_keys``
+    is provided, quotas are preserved proportionally across sources/domains. Supports both
+    ``Dataset`` and index-preserving ``DatasetView``.
+    Dependency: pure-rule when pre-scored; loads HF causal LM (transformers/torch) only when
+    auto-scoring via ``model_path`` / ``DATAOS_PARENT_MODEL``.
     """
 
     dataset_backends = ("record", "indexed")
@@ -68,6 +70,9 @@ class DynamicsWindowSelector(SelectorOperator):
         signal_key: str = "metadata.runtime.loss",
         scores_jsonl_path: str | None = None,
         scores_field: str | None = None,
+        model_path: str | None = None,
+        score_batch_size: int = 16,
+        max_length: int = 1024,
         min_signal: float | None = None,
         max_signal: float | None = None,
         target_signal: float | None = None,
@@ -83,6 +88,9 @@ class DynamicsWindowSelector(SelectorOperator):
             signal_key=signal_key,
             scores_jsonl_path=scores_jsonl_path,
             scores_field=scores_field,
+            model_path=model_path,
+            score_batch_size=score_batch_size,
+            max_length=max_length,
             min_signal=min_signal,
             max_signal=max_signal,
             target_signal=target_signal,
@@ -97,13 +105,16 @@ class DynamicsWindowSelector(SelectorOperator):
             raise ValueError("sample_size must be greater than zero when set")
         if min_signal is not None and max_signal is not None and min_signal > max_signal:
             raise ValueError("min_signal cannot exceed max_signal")
-        if batch_size <= 0:
-            raise ValueError("batch_size must be greater than zero")
+        if batch_size <= 0 or score_batch_size <= 0 or max_length <= 0:
+            raise ValueError("batch_size, score_batch_size, and max_length must be > 0")
 
         self.sample_size = sample_size
         self.signal_key = signal_key
         self.scores_jsonl_path = scores_jsonl_path
         self.scores_field = scores_field
+        self.model_path = model_path
+        self.score_batch_size = score_batch_size
+        self.max_length = max_length
         self.min_signal = min_signal
         self.max_signal = max_signal
         self.target_signal = target_signal
@@ -121,10 +132,36 @@ class DynamicsWindowSelector(SelectorOperator):
         )
         if len(data) == 1 and isinstance(data[0], DatasetView):
             view = data[0]
-            positions = self._select_view_positions(view, ext_map)
+            use_source_idx = self.index_by_source
+            if ext_map is None and not self._view_has_signal(view):
+                resolved_model = resolve_model_path(self.model_path)
+                if resolved_model and len(view) > 0:
+                    losses, _ = compute_loss_scores(
+                        view,
+                        model_path=resolved_model,
+                        batch_size=self.score_batch_size,
+                        max_length=self.max_length,
+                    )
+                    ext_map = dict(enumerate(losses))
+                    use_source_idx = False  # freshly scored in 0..len(view)-1 position order
+            positions = self._select_view_positions(view, ext_map, use_source_idx=use_source_idx)
             return view.select_positions(positions)
 
         records = [record for dataset in data for record in dataset]
+        if (
+            ext_map is None
+            and records
+            and all(get_field(rec, self.signal_key, None) is None for rec in records)
+        ):
+            resolved_model = resolve_model_path(self.model_path)
+            if resolved_model:
+                losses, _ = compute_loss_scores(
+                    records,
+                    model_path=resolved_model,
+                    batch_size=self.score_batch_size,
+                    max_length=self.max_length,
+                )
+                ext_map = dict(enumerate(losses))
         entries: list[tuple[int, float | None, str]] = []
         for pos, rec in enumerate(records):
             val = (
@@ -138,18 +175,28 @@ class DynamicsWindowSelector(SelectorOperator):
         chosen = self._filter_and_rank(entries)
         return [records[pos] for pos in chosen]
 
+    def _view_has_signal(self, view: DatasetView) -> bool:
+        if len(view) == 0:
+            return False
+        if self.signal_key in view.derived_columns:
+            return any(v is not None for v in view.derived_columns[self.signal_key])
+        return get_field(view[0], self.signal_key, None) is not None
+
     def _select_view_positions(
         self,
         view: DatasetView,
         ext_map: dict[int, float | None] | None,
+        *,
+        use_source_idx: bool | None = None,
     ) -> list[int]:
+        by_src = self.index_by_source if use_source_idx is None else use_source_idx
         cols = list(self.strata_keys)
         if ext_map is None:
             cols.append(self.signal_key)
         entries: list[tuple[int, float | None, str]] = []
         if not cols:
             for pos, src_idx in enumerate(view.source_indices):
-                key_idx = src_idx if self.index_by_source else pos
+                key_idx = src_idx if by_src else pos
                 val = ext_map.get(key_idx) if ext_map is not None else None
                 entries.append((pos, val, "__all__"))
         else:
@@ -157,7 +204,7 @@ class DynamicsWindowSelector(SelectorOperator):
                 for offset, pos in enumerate(batch.positions):
                     src_idx = batch.source_indices[offset]
                     if ext_map is not None:
-                        val = ext_map.get(src_idx if self.index_by_source else pos)
+                        val = ext_map.get(src_idx if by_src else pos)
                     else:
                         raw_v = batch[self.signal_key][offset]
                         val = numeric(raw_v, self.signal_key) if raw_v is not None else None

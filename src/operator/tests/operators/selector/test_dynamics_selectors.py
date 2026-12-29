@@ -117,3 +117,89 @@ def test_dynamics_window_selector_filters_dead_and_noisy_rows(tmp_path: Path) ->
     ).select([view])
     assert isinstance(sel, DatasetView)
     assert list(sel.source_indices) == [1, 2]
+
+
+def test_auto_scoring_bridge_aligns_filtered_dataset_view_and_alpaca_records(
+    monkeypatch, tmp_path: Path
+) -> None:
+    import dataos_operator.operators.evaluator.ifd_evaluator as ifd_mod
+    import dataos_operator.operators.selector.dynamics_attribution_selector as attr_mod
+    import dataos_operator.operators.selector.dynamics_window_selector as win_mod
+    import dataos_operator.operators.selector.less_selector as less_mod
+    from dataos_operator.operators.evaluator import IFDEvaluator
+    from dataos_operator.operators.selector import LessSelector
+    from dataos_operator.scoring import extract_chat_messages
+
+    monkeypatch.setenv("DATAOS_PARENT_MODEL", "/models/mock_parent")
+    monkeypatch.setenv("DATAOS_SCORE_CACHE_DIR", str(tmp_path / "scores"))
+
+    # Alpaca + ShareGPT chat message extraction works out of the box
+    alpaca_msgs = extract_chat_messages(
+        {"instruction": "Solve", "input": "1+1", "output": "2"}
+    )
+    assert alpaca_msgs == [
+        {"role": "user", "content": "Solve\n1+1"},
+        {"role": "assistant", "content": "2"},
+    ]
+    sg_msgs = extract_chat_messages(
+        {"conversations": [{"from": "human", "value": "hi"}, {"from": "gpt", "value": "hello"}]}
+    )
+    assert sg_msgs[-1] == {"role": "assistant", "content": "hello"}
+
+    # Filtered DatasetView with non-contiguous source_indices [10, 20, 30, 40] -> zero index drift!
+    full_rows = [
+        {"id": f"row_{i}", "instruction": f"q{i}", "output": f"a{i}"} for i in range(50)
+    ]
+    filtered_view = DatasetView(full_rows, indices=[10, 20, 30, 40])
+
+    def fake_loss_scores(data, model_path=None, **kwargs):
+        assert model_path == "/models/mock_parent"
+        n = len(data)
+        losses = [0.05, 0.55, 0.72, 4.20][:n]
+        uncond = ([1.10, 1.10, 0.90, 2.00][:n]) if kwargs.get("include_ifd") else None
+        return losses, uncond
+
+    monkeypatch.setattr(win_mod, "compute_loss_scores", fake_loss_scores)
+    monkeypatch.setattr(ifd_mod, "compute_loss_scores", fake_loss_scores)
+
+    kept_view = DynamicsWindowSelector(
+        sample_size=2, min_signal=0.2, max_signal=1.5
+    ).select([filtered_view])
+    assert isinstance(kept_view, DatasetView)
+    # Positions 1 and 2 in filtered_view correspond to original source indices 20 and 30!
+    assert list(kept_view.source_indices) == [20, 30]
+
+    ifd_view = IFDEvaluator().run(filtered_view)
+    assert isinstance(ifd_view, DatasetView)
+    assert list(ifd_view.source_indices) == [10, 20, 30, 40]
+    assert abs(ifd_view.derived_columns["metadata.ifd"][1] - (0.55 / 1.10)) < 1e-6
+
+    def fake_grad_features(groups, model_path=None, projection_dim=512, **kwargs):
+        assert model_path == "/models/mock_parent"
+        cand_mat = np.array(
+            [
+                [1.0, 0.0, 0.0],
+                [0.8, 0.6, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+            dtype=np.float32,
+        )
+        out = [cand_mat[: len(groups[0])]]
+        for g in groups[1:]:
+            out.append(np.tile(np.array([[1.0, 0.0, 0.0]], dtype=np.float32), (len(g), 1)))
+        return out
+
+    monkeypatch.setattr(less_mod, "compute_gradient_features", fake_grad_features)
+    monkeypatch.setattr(attr_mod, "compute_gradient_features", fake_grad_features)
+
+    eval_anchor = Dataset.from_records([{"instruction": "target", "output": "ans"}])
+    less_view = LessSelector(eval_anchor, sample_size=2, projection_dim=3).select([filtered_view])
+    assert isinstance(less_view, DatasetView)
+    assert list(less_view.source_indices) == [10, 20]
+
+    attr_view = DynamicsAttributionSelector(
+        sample_size=2, failure_data=eval_anchor, projection_dim=3, coverage_gamma=0.0
+    ).select([filtered_view])
+    assert isinstance(attr_view, DatasetView)
+    assert list(attr_view.source_indices) == [10, 20]

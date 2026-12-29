@@ -2,30 +2,37 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
-from dataos_operator.core import EvaluatorOperator, Record
+from dataos_operator.core import Dataset, EvaluatorOperator, Record
 from dataos_operator.core.chat_formats import (
     coerce_text,
     format_llamafactory_alpaca,
     normalize_chat_messages,
 )
+from dataos_operator.scoring import compute_loss_scores, resolve_model_path
+from dataos_operator.view import DatasetView
 
 
 class PerplexityEvaluator(EvaluatorOperator):
-    """Compute a sample response's conditional perplexity with a causal LM, written to a score field.
+    """Compute a response's conditional perplexity with a causal LM, written to ``score_key``.
 
-    Implementation: prefer ``messages`` to build the context, otherwise assemble query+response
-    from fields/templates; compute the conditional cross-entropy over only the response part and
-    take ``exp`` to get perplexity, written to ``score_key`` (default ``metadata.perplexity``);
-    reuse an existing score when ``overwrite=False``.
+    Implementation: prefer ``messages`` / ``conversations`` to build the context, otherwise
+    assemble query+response from Alpaca (``instruction``/``input``/``output``) or QA fields;
+    compute the conditional cross-entropy over only the response part and take ``exp`` to get
+    perplexity, written to ``score_key`` (default ``metadata.perplexity``). When ``hf_model`` is
+    omitted, resolves ``DATAOS_PARENT_MODEL`` automatically and runs batched BF16 GPU scoring on
+    ``Dataset`` or ``DatasetView``.
     Dependency: local-model operator; loads a HF causal LM on demand (transformers/torch).
     """
 
+    dataset_backends = ("record", "indexed")
+
     def __init__(
         self,
-        hf_model: str,
+        hf_model: str | None = None,
         model_params: dict[str, Any] | None = None,
         score_key: str = "metadata.perplexity",
         query_template: str | None = None,
@@ -36,10 +43,13 @@ class PerplexityEvaluator(EvaluatorOperator):
         query_key: str = "query",
         answer_key: str = "answer",
         overwrite: bool = False,
+        batch_size: int = 16,
+        max_length: int = 1024,
         **kwargs: Any,
     ) -> None:
+        resolved_model = resolve_model_path(hf_model)
         super().__init__(
-            hf_model=hf_model,
+            hf_model=resolved_model,
             model_params=model_params,
             score_key=score_key,
             query_template=query_template,
@@ -50,9 +60,15 @@ class PerplexityEvaluator(EvaluatorOperator):
             query_key=query_key,
             answer_key=answer_key,
             overwrite=overwrite,
+            batch_size=batch_size,
+            max_length=max_length,
             **kwargs,
         )
-        self.hf_model = hf_model
+        if batch_size <= 0:
+            raise ValueError("batch_size must be greater than zero")
+        if max_length <= 0:
+            raise ValueError("max_length must be greater than zero")
+        self.hf_model = resolved_model
         self.model_params = dict(model_params or {})
         self.score_key = score_key
         self.query_template = query_template
@@ -63,9 +79,46 @@ class PerplexityEvaluator(EvaluatorOperator):
         self.query_key = query_key
         self.answer_key = answer_key
         self.overwrite = overwrite
+        self.batch_size = batch_size
+        self.max_length = max_length
         self._tokenizer: Any | None = None
         self._model: Any | None = None
         self._torch: Any | None = None
+
+    def evaluate_dataset(self, data: Dataset) -> Dataset:
+        can_batch = (
+            type(self) is PerplexityEvaluator
+            and self._model is None
+            and self.query_template is None
+            and self.response_template is None
+            and bool(self.hf_model)
+        )
+        if not can_batch:
+            return super().evaluate_dataset(data)
+        losses, _ = compute_loss_scores(
+            data,
+            model_path=self.hf_model,
+            batch_size=self.batch_size,
+            max_length=self.max_length,
+            model_params=self.model_params,
+        )
+        ppls = [
+            float(math.exp(min(loss, 50.0))) if loss is not None else None for loss in losses
+        ]
+        if isinstance(data, DatasetView):
+            if not self.overwrite and self.score_key in data.derived_columns:
+                prev = data.derived_columns[self.score_key]
+                ppls = [
+                    prev[i] if prev[i] is not None else ppls[i] for i in range(len(ppls))
+                ]
+            return data.with_columns({self.score_key: ppls})
+        out: list[Record] = []
+        for idx, record in enumerate(data):
+            if not self.overwrite and self.get_field(record, self.score_key, None) is not None:
+                out.append(dict(record))
+                continue
+            out.append(self.set_field(record, self.score_key, ppls[idx]))
+        return out
 
     def evaluate_record(self, record: Record) -> Record:
         if not self.overwrite and self.get_field(record, self.score_key, None) is not None:
@@ -79,6 +132,19 @@ class PerplexityEvaluator(EvaluatorOperator):
         messages_value = self.get_field(record, self.messages_key, None)
         if messages_value is not None:
             return self._prompt_and_response_from_messages(record, messages_value)
+        convs_value = self.get_field(record, "conversations", None)
+        if isinstance(convs_value, list) and convs_value:
+            role_map = {"human": "user", "gpt": "assistant", "system": "system"}
+            mapped = [
+                {
+                    "role": role_map.get(str(c.get("from", c.get("role", "user"))).lower(), "user"),
+                    "content": c.get("value", c.get("content", "")),
+                }
+                for c in convs_value
+                if isinstance(c, Mapping)
+            ]
+            if mapped:
+                return self._prompt_and_response_from_messages(record, mapped)
         return self._prompt_and_response_from_fields(record)
 
     def _prompt_and_response_from_messages(
@@ -108,10 +174,7 @@ class PerplexityEvaluator(EvaluatorOperator):
             prompt_parts.append(f"{role}: {message['content']}")
 
         prompt_text = "\n\n".join(prompt_parts)
-        if prompt_text:
-            prompt_text = f"{prompt_text}\n\nAssistant: "
-        else:
-            prompt_text = "Assistant: "
+        prompt_text = f"{prompt_text}\n\nAssistant: " if prompt_text else "Assistant: "
         return prompt_text, last_message["content"]
 
     def _prompt_and_response_from_fields(self, record: Record) -> tuple[str, str]:
@@ -121,19 +184,32 @@ class PerplexityEvaluator(EvaluatorOperator):
         else:
             query_value = self.get_field(record, self.query_key, None)
             if query_value is None:
-                query_value = self.get_field(record, self.text_key, None)
+                for fallback_q in ("instruction", "prompt", "question", self.text_key):
+                    query_value = self.get_field(record, fallback_q, None)
+                    if query_value is not None:
+                        break
             if query_value is None:
                 raise KeyError(
-                    f"Missing query content: expected {self.query_key!r} or {self.text_key!r}"
+                    f"Missing query content: expected {self.query_key!r} or 'instruction'"
                 )
             query_text = coerce_text(query_value)
+            input_val = self.get_field(record, "input", None)
+            if input_val:
+                query_text = f"{query_text}\n{coerce_text(input_val)}"
 
         if self.response_template is not None:
             response_text = self._format_template(self.response_template, record)
         else:
             answer_value = self.get_field(record, self.answer_key, None)
             if answer_value is None:
-                raise KeyError(f"Missing response content: expected {self.answer_key!r}")
+                for fallback_a in ("output", "response", "completion", "target"):
+                    answer_value = self.get_field(record, fallback_a, None)
+                    if answer_value is not None:
+                        break
+            if answer_value is None:
+                raise KeyError(
+                    f"Missing response content: expected {self.answer_key!r} or 'output'"
+                )
             response_text = coerce_text(answer_value)
 
         prompt_parts: list[str] = []
@@ -152,6 +228,10 @@ class PerplexityEvaluator(EvaluatorOperator):
     def _ensure_model_loaded(self) -> None:
         if self._model is not None and self._tokenizer is not None and self._torch is not None:
             return
+        if not self.hf_model:
+            raise ValueError(
+                "hf_model is required (pass hf_model=... or set DATAOS_PARENT_MODEL)"
+            )
 
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -166,14 +246,22 @@ class PerplexityEvaluator(EvaluatorOperator):
         if self._tokenizer.pad_token is None and self._tokenizer.eos_token is not None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
 
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         model_kwargs = dict(self.model_params)
+        if (
+            device.type == "cuda"
+            and "torch_dtype" not in model_kwargs
+            and "dtype" not in model_kwargs
+        ):
+            model_kwargs["torch_dtype"] = torch.bfloat16
         self._model = AutoModelForCausalLM.from_pretrained(self.hf_model, **model_kwargs)
         if "device_map" not in model_kwargs:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
             self._model.to(device)
         self._model.eval()
 
-    def _encode_prompt_and_response(self, prompt_text: str, response_text: str) -> tuple[Any, Any, int]:
+    def _encode_prompt_and_response(
+        self, prompt_text: str, response_text: str
+    ) -> tuple[Any, Any, int]:
         self._ensure_model_loaded()
         assert self._tokenizer is not None
         assert self._torch is not None

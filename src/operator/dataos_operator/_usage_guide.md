@@ -56,6 +56,27 @@ ds = LengthFilter(text_key="text", min_length=3, max_length=2048).run(ds)
 The data-centric idiom: an **evaluator** writes a score, then a
 **score/ranking selector** keeps the best rows.
 
+Model-aware offline operators (`DynamicsWindowSelector`, `DynamicsAttributionSelector`,
+`LessSelector`, `IFDEvaluator`, `PerplexityEvaluator`) and the top-level helpers
+`score_loss(ds)` / `score_gradients(ds, target_data=...)` automatically read
+`DATAOS_PARENT_MODEL` (injected by `dataos-data submit --parent-model ... --gpus 1`) when
+precomputed score files are omitted, scoring `Dataset` or `DatasetView` in batched BF16
+with exact 0..N-1 row alignment:
+
+```python
+from dataos_operator import DynamicsWindowSelector, IFDEvaluator, LessSelector, ScoreSelector
+
+# 1. Active-loss window directly on a candidate Dataset or DatasetView (no modeljob needed):
+ds = DynamicsWindowSelector(min_signal=0.3, max_signal=2.5, sample_size=5000).run(ds)
+
+# 2. Batched IFD scoring + selection across Alpaca / ShareGPT / messages:
+ds = IFDEvaluator().run(ds)
+ds = ScoreSelector(score_key="metadata.ifd", min_score=0.4, max_score=0.95).run(ds)
+
+# 3. LESS projected-gradient selection against a small failure/eval anchor set:
+ds = LessSelector(eval_datasets=fail_examples, sample_size=4000).run(ds)
+```
+
 ### Online (policy) — run inside dataos-train training
 
 Online operators run inside **dataos-train** (the dataos-train instrument of `src/dataos-tools` in the DataOS

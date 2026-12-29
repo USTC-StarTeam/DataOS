@@ -34,8 +34,110 @@ _SFT_FIELDS = {
 # and one did — the 2026-08-11 gsm8k batch's top score was produced under another family's
 # template (see docs/audit-2026-08-08.md 13.2). dataos-train derives it from the model's own
 # model_type; nothing on this side may express it.
+# `online_ops` is a TOP-LEVEL TrainSpec field (not a LLaMA-Factory CLI flag), handled explicitly
+# by `split_online_ops` below so it never leaks into `method.extra`.
 _STRIP = {"model_name_or_path", "stage", "do_train", "dataset", "dataset_dir",
-          "output_dir", "overwrite_output_dir", "template"}
+          "output_dir", "overwrite_output_dir", "template", "online_ops"}
+
+_ONLINE_OP_ALIASES = {
+    "loss_reweight": "loss_reweighter",
+    "delta_loss": "delta_loss_selector",
+}
+_ONLINE_ONLY_OPS = frozenset({"loss_reweighter", "delta_loss_selector"})
+_HYBRID_ONLINE_OPS = frozenset({"loss_selector"})
+_OFFLINE_LOSS_SCORERS = frozenset({
+    "perplexity_evaluator", "ifd_evaluator", "score_loss", "model_scorer",
+})
+_VALID_HOOKS = frozenset({"select", "reweight", "step"})
+
+
+def _normalize_online_entry(item: object) -> dict | None:
+    """Coerce one plan online-op item into ``{"op": ..., "params": {...}}``."""
+    if isinstance(item, str):
+        op_name = _ONLINE_OP_ALIASES.get(item.strip(), item.strip())
+        return {"op": op_name, "params": {}} if op_name else None
+    if not isinstance(item, dict):
+        return None
+    raw_name = str(item.get("op") or item.get("name") or "").strip()
+    if not raw_name:
+        return None
+    op_name = _ONLINE_OP_ALIASES.get(raw_name, raw_name)
+    params = item.get("params")
+    if not isinstance(params, dict):
+        params = {
+            k: v for k, v in item.items()
+            if k not in {"op", "name", "hook", "mode", "params"}
+        }
+    out: dict = {"op": op_name, "params": dict(params)}
+    hook = item.get("hook")
+    if isinstance(hook, str) and hook in _VALID_HOOKS:
+        out["hook"] = hook
+    return out
+
+
+def split_online_ops(
+    plan_train: dict | None, plan_data: dict | None = None
+) -> tuple[list[dict], dict]:
+    """Extract normalized ``TrainSpec.online_ops`` and return the cleaned offline ``plan_data``.
+
+    Accepts online operators declared directly in ``plan.train["online_ops"]`` (canonical) and
+    also auto-promotes online training hooks placed in ``plan.data["recipe"]`` (such as
+    ``loss_reweighter`` / ``delta_loss_selector``, or ``loss_selector`` when no offline loss
+    scorer precedes it), stripping promoted hooks from the offline data recipe.
+    """
+    online_ops: list[dict] = []
+    seen_ops: set[str] = set()
+
+    raw_train_ops = (plan_train or {}).get("online_ops")
+    if isinstance(raw_train_ops, dict):
+        raw_train_ops = [raw_train_ops]
+    if isinstance(raw_train_ops, list):
+        for item in raw_train_ops:
+            norm = _normalize_online_entry(item)
+            if norm and norm["op"] not in seen_ops:
+                online_ops.append(norm)
+                seen_ops.add(norm["op"])
+
+    cleaned_data = dict(plan_data or {})
+    raw_recipe = cleaned_data.get("recipe")
+    if not isinstance(raw_recipe, list):
+        return online_ops, cleaned_data
+
+    has_offline_loss_source = any(
+        isinstance(step, dict)
+        and (
+            str(step.get("op") or "") in _OFFLINE_LOSS_SCORERS
+            or bool((step.get("params") or {}).get("scores_jsonl_path"))
+        )
+        for step in raw_recipe
+    )
+    offline_steps: list = []
+    for step in raw_recipe:
+        if not isinstance(step, dict):
+            offline_steps.append(step)
+            continue
+        raw_name = str(step.get("op") or step.get("name") or "").strip()
+        op_name = _ONLINE_OP_ALIASES.get(raw_name, raw_name)
+        params = step.get("params") if isinstance(step.get("params"), dict) else {}
+        is_online = (
+            op_name in _ONLINE_ONLY_OPS
+            or step.get("mode") == "online"
+            or (
+                op_name in _HYBRID_ONLINE_OPS
+                and not has_offline_loss_source
+                and "loss_key" not in params
+            )
+        )
+        if is_online:
+            norm = _normalize_online_entry(step)
+            if norm and norm["op"] not in seen_ops:
+                online_ops.append(norm)
+                seen_ops.add(norm["op"])
+            continue
+        offline_steps.append(step)
+
+    cleaned_data["recipe"] = offline_steps
+    return online_ops, cleaned_data
 
 
 def _slurm_time_hours(v: str) -> float:
@@ -52,7 +154,7 @@ def _slurm_time_hours(v: str) -> float:
 
 
 def build_train_spec(resolved: dict, *, name: str, plan_train: dict, parent_model: str,
-                     run_root: str, time_h: float) -> dict:
+                     run_root: str, time_h: float, plan_data: dict | None = None) -> dict:
     """TrainSpec dict for dataos-train. ``env.backends`` carries the FULL env menu derived
     from the environment's ``tools.*.provides`` (the single source); dataos-train's
     ``env_for()`` resolves method→env at build. The backend itself is the code default
@@ -95,7 +197,8 @@ def build_train_spec(resolved: dict, *, name: str, plan_train: dict, parent_mode
     if extra:
         method["extra"] = extra
 
-    return {
+    online_ops, _ = split_online_ops(plan_train, plan_data)
+    spec_dict: dict = {
         # The node's name, from the caller. It used to be whatever the `for name in tools` loop
         # above left behind — the LAST env key, which is `eval_env` on both deployments. Every
         # training job in every batch was therefore named `eval_env`, in its spec, in its Job, in
@@ -112,3 +215,6 @@ def build_train_spec(resolved: dict, *, name: str, plan_train: dict, parent_mode
             "backends": env_backends,
         },
     }
+    if online_ops:
+        spec_dict["online_ops"] = online_ops
+    return spec_dict

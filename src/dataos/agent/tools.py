@@ -101,6 +101,7 @@ class OperatorToolbox:
         import dataos_operator
 
         env = resolved.get("environment", {})
+        run = resolved.get("run", {}) or {}
         data_contract = (resolved.get("task", {}).get("stages") or {}).get("data", {})
         tool = _tool_providing(env, "dataos-data")
         template = data_contract.get("toolbox_prompt", "experimenter/turn/stage_data")
@@ -112,6 +113,7 @@ class OperatorToolbox:
             data_env=tool.get("path", "<sft_env>"),
             provides=", ".join(tool.get("provides") or []) or "<the env's declared packages>",
             placement=_placement_flags(resolved),
+            parent_model=str(run.get("base_model") or ""),
         )
 
 

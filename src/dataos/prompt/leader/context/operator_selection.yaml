@@ -17,11 +17,14 @@ template: |
       - `online` (training-time data policy): operators that run DURING SFT via dataos-train's
         online-ops protocol, reacting to per-sample loss to select / reweight data step by step.
         Currently bridged to the trainer: `loss_selector`, `delta_loss_selector` (epoch-boundary
-        selection) and `loss_reweighter` (per-batch reweighting); the other selectors/mixers
-        (less / nice / near / tsds / odm / doremi) are offline-only for now. Choosing an online
-        op changes the TRAINING step, not just the data recipe — so reach for these when a
-        static recipe has plateaued and a curriculum/selection policy is the hypothesis. They
-        win on data/steps-to-target, not raw throughput.
+        selection) and `loss_reweighter` (per-batch reweighting); declare them in
+        `train.online_ops`: `[{"op": "loss_reweighter", "params": {"strategy": "linupper", "delta": 1.0}}]`
+        (not in `data.recipe`). The other model-aware selectors
+        (`dynamics_window_selector` / `dynamics_attribution_selector` / `less_selector` / `ifd_evaluator`)
+        run offline in `data.recipe` and automatically score candidates against the parent model on GPU
+        when precomputed scores are not passed. Choosing an online op changes the TRAINING step, not just
+        the data recipe — so reach for these when a static recipe has plateaued and a curriculum/reweighting
+        policy is the hypothesis. They win on data/steps-to-target, not raw throughput.
     - Cost to weigh: most offline selectors/mappers are pure CPU; embedding ops use a small local
       model; `ifd/perplexity/deita/instag` need a local GPU model; `llm_*` evaluators call an LLM
       API; online operators add a small per-step training tax.

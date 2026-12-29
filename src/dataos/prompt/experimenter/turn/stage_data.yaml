@@ -2,7 +2,8 @@ description: >
   DATA stage tool — the dataos_operator toolbox, submitted through the dataos-data CLI.
   Render params (facts, every one resolved from env.yaml): catalog (the installed operator
   catalog string), data_bin (the dataos-data CLI path), data_env (the venv the recipe runs in),
-  provides (what that venv ships), placement (the --qos/--nodelist flags from the run config).
+  provides (what that venv ships), placement (the --qos/--nodelist flags from the run config),
+  parent_model (optional parent HF checkpoint path).
   The venv and its contents used to be prose here, naming one deployment's directory in a file
   that is rendered for every deployment.
 template: |
@@ -11,8 +12,14 @@ template: |
   Your recipe is a plain Python script; submit it through the `dataos-data` CLI — the same
   deterministic lifecycle the other two stages use, NOT an sbatch wrapper you write:
     1. write the recipe to {ctx.run_root}/build_data.py on the exec host
-    2. submit: `{{ data_bin }} submit --repo {ctx.deploy_root} --environment {ctx.environment} --run-root {ctx.run_root} --recipe {ctx.run_root}/build_data.py {{ placement }}`
-       → the job's shell is the tool's: short TMPDIR (a run-root-relative one exceeds the
+    2. submit: `{{ data_bin }} submit --repo {ctx.deploy_root} --environment {ctx.environment} --run-root {ctx.run_root} --recipe {ctx.run_root}/build_data.py{% if parent_model is defined and parent_model %} --parent-model {{ parent_model }}{% endif %} {{ placement }}`
+       → add `--gpus 1` when the recipe runs local-model operators (`dynamics_window_selector`,
+         `dynamics_attribution_selector`, `less_selector`, `ifd_evaluator`, `perplexity_evaluator`,
+         or `o.score_loss` / `o.score_gradients`). `DATAOS_PARENT_MODEL` and `DATAOS_SCORE_CACHE_DIR`
+         are exported automatically in the job shell, so calling those operators directly on a
+         `Dataset` or `DatasetView` auto-scores candidates on GPU in batched BF16 with exact 0..N-1
+         row alignment (no separate `modeljob` script or manual Arrow index join required).
+       → the job's shell also sets a short TMPDIR (a run-root-relative one exceeds the
          108-char AF_UNIX socket limit), caches out of the shared HOME, offline HF, venv
          activation, and DATAOS_OPERATOR_PLUGINS pointed at {ctx.run_root}/custom_operators so a
          run-local operator resolves by name. Do not re-derive any of it.

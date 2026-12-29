@@ -11,6 +11,7 @@ from typing import Any as _Any
 from dataos_operator._lookup import dir_with_operators as _dir_with_operators
 from dataos_operator._lookup import resolve as _resolve
 from dataos_operator.dataset import Dataset
+from dataos_operator.scoring import score_gradients, score_loss
 from dataos_operator.usage import catalog, guide, operator_docs, reference, usage
 from dataos_operator.view import DatasetView
 
@@ -18,6 +19,8 @@ from dataos_operator.view import DatasetView
 __all__ = [
     "Dataset",
     "DatasetView",
+    "score_loss",
+    "score_gradients",
     "catalog",
     "usage",
     "guide",

@@ -39,6 +39,7 @@ def cmd_submit(args) -> int:
         recipe=args.recipe,
         stats=args.stats,
         shared_operators=args.shared_operators,
+        parent_model=args.parent_model,
         verify=not probe,
     )
     # The run config's `resource` block, arriving as flags because the agent calls this over ssh.
@@ -92,6 +93,9 @@ def _run_flags() -> argparse.ArgumentParser:
                    help="optional JSON the recipe writes with its own per-source counts")
     p.add_argument("--shared-operators", default=None,
                    help="deployment-wide custom operator dir, prepended to the plugin path")
+    p.add_argument("--parent-model", default=None,
+                   help="parent HF checkpoint path exported as DATAOS_PARENT_MODEL for "
+                        "model-aware offline operators")
     # The run's resource facts, same four the other two instruments take.
     p.add_argument("--gpus", type=int, default=0,
                    help="GPUs the RECIPE uses; 0 (the default — building data is CPU work) "

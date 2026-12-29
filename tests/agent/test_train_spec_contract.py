@@ -12,7 +12,7 @@ as the defects in audit batch 12 — an outdated external copy silently beating 
 import pytest
 from pydantic import ValidationError
 
-from dataos.agent.train_spec import build_train_spec
+from dataos.agent.train_spec import build_train_spec, split_online_ops
 
 try:
     from dataos_train import TrainSpec, get_backend
@@ -120,3 +120,56 @@ def test_the_spec_is_named_after_the_node_not_after_an_env_key():
                             run_root="/r", time_h=2.0)
     assert spec["name"] == "fmt-full-sft-ckpt"
     assert spec["name"] not in (_resolved()["environment"]["tools"] or {})
+
+
+def test_train_online_ops_placed_at_top_level_and_never_in_method_extra():
+    raw = build_train_spec(
+        _resolved(),
+        name="e-online",
+        plan_train={
+            "finetuning_type": "lora",
+            "learning_rate": 1e-4,
+            "online_ops": [
+                {"op": "loss_reweighter", "params": {"strategy": "linupper", "delta": 1.0}}
+            ],
+        },
+        parent_model="/models/base",
+        run_root="/rb/e-online",
+        time_h=2.0,
+    )
+    assert "online_ops" not in raw["method"].get("extra", {})
+    assert raw["online_ops"] == [
+        {"op": "loss_reweighter", "params": {"strategy": "linupper", "delta": 1.0}}
+    ]
+    spec = TrainSpec.model_validate(raw)
+    assert len(spec.online_ops) == 1
+    assert spec.online_ops[0].op == "loss_reweighter"
+    assert get_backend(spec.backend).validate(spec) == []
+
+
+def test_online_ops_in_data_recipe_are_auto_promoted_and_stripped_from_offline_recipe():
+    plan_train = {"finetuning_type": "lora", "num_train_epochs": 2}
+    plan_data = {
+        "sources": ["gsm8k_train"],
+        "recipe": [
+            {"op": "length_filter", "params": {"max_length": 2048}},
+            {"op": "loss_reweighter", "params": {"strategy": "quadratic", "delta": 0.8}},
+            {"op": "delta_loss_selector", "params": {"sample_size": 2000}},
+        ],
+    }
+    online_ops, cleaned_data = split_online_ops(plan_train, plan_data)
+    assert [o["op"] for o in online_ops] == ["loss_reweighter", "delta_loss_selector"]
+    assert [s["op"] for s in cleaned_data["recipe"]] == ["length_filter"]
+
+    raw = build_train_spec(
+        _resolved(),
+        name="e-promoted",
+        plan_train=plan_train,
+        plan_data=plan_data,
+        parent_model="/models/base",
+        run_root="/rb/e-promoted",
+        time_h=2.0,
+    )
+    spec = TrainSpec.model_validate(raw)
+    assert [o.op for o in spec.online_ops] == ["loss_reweighter", "delta_loss_selector"]
+    assert get_backend(spec.backend).validate(spec) == []

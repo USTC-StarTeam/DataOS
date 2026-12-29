@@ -36,6 +36,7 @@ class DataSpec(Spec):
     recipe: str  # file name, resolved inside run_dir — the job runs with cwd=run_dir
     stats: str | None = None  # optional JSON the recipe writes with per-source counts
     shared_operators: str | None = None  # deployment-wide operator dir, prepended to the path
+    parent_model: str | None = None  # optional HF model path exported as DATAOS_PARENT_MODEL
     #: Whether this script is contracted to PRODUCE the dataset. False makes it a probe: same
     #: job shell, no output contract, nothing appended. An experimenter that wants to look at a
     #: pool's schema before writing its recipe has to run python on a compute node, and with no
@@ -84,10 +85,14 @@ class DataStage(Stage):
             # Operators registered per run, plus whatever the deployment ships. Writing a
             # run-local operator is routine, and this is the only thing that resolves one by name.
             "DATAOS_OPERATOR_PLUGINS": ":".join(plugin_dirs),
+            "DATAOS_RUN_ROOT": spec.run_dir,
+            "DATAOS_SCORE_CACHE_DIR": f"{spec.run_dir}/data/scores",
         }
+        if spec.parent_model:
+            job_env["DATAOS_PARENT_MODEL"] = spec.parent_model
         pre_cmds = [
             "export TMPDIR=/tmp/job_${SLURM_JOB_ID:-$$}",
-            f'mkdir -p "$TMPDIR" {run_root}/cache/hf {run_root}/cache/torch',
+            f'mkdir -p "$TMPDIR" {run_root}/cache/hf {run_root}/cache/torch {run_root}/data/scores',
             "trap 'rm -rf \"$TMPDIR\"' EXIT",
         ]
 
